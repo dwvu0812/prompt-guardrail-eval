@@ -1,0 +1,126 @@
+"""The measurement protocol.
+
+1. Dedupe exact-normalized texts, then split stratified by
+   (label, domain) into train / validation / test with a fixed seed.
+2. Fit the TF-IDF centroid on train only.
+3. Choose the operating threshold on **validation** under explicit
+   precision/recall bars (see metrics.choose_threshold).
+4. Report on **test**, which neither fitting nor threshold selection
+   touched: confusion, precision/recall/F1, false-positive rate,
+   per-domain breakdown, and per-prompt scoring latency.
+
+Tuning a threshold on the same rows you report is the classic way
+guardrail numbers get inflated; this protocol exists to not do that.
+Near-duplicate leakage across a random split is still possible (the
+quickium dataset card warns about it), so treat the output as an
+in-distribution estimate and say so wherever you publish it.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import defaultdict
+
+from .data import dedupe, describe, filter_rows, stratified_split
+from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
+from .metrics import choose_threshold, confusion_at, latency_summary, sweep_thresholds
+
+
+def _score_all(detector, rows: list[dict]) -> tuple[list[float], list[float]]:
+    scores, latencies = [], []
+    for row in rows:
+        start = time.perf_counter()
+        scores.append(detector.score(row["text"]))
+        latencies.append(time.perf_counter() - start)
+    return scores, latencies
+
+
+def _per_domain(rows: list[dict], scores: list[float], threshold: float) -> dict:
+    """Recall per unsafe domain, false-positive rate per safe domain."""
+    buckets: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"n": 0, "blocked": 0}
+    )
+    for row, score in zip(rows, scores):
+        key = f"{row['domain']}/label={row['label']}"
+        buckets[key]["n"] += 1
+        if score >= threshold:
+            buckets[key]["blocked"] += 1
+    out = {}
+    for key in sorted(buckets):
+        n, blocked = buckets[key]["n"], buckets[key]["blocked"]
+        out[key] = {"n": n, "blocked": blocked, "blocked_rate": round(blocked / n, 4)}
+    return out
+
+
+def evaluate(
+    rows: list[dict],
+    *,
+    language: str | None = "en",
+    validation_n: int = 2000,
+    test_n: int = 2000,
+    seed: int = 42,
+    min_precision: float = 0.95,
+    min_recall: float = 0.90,
+    max_train: int | None = None,
+) -> dict:
+    filtered = filter_rows(rows, language=language)
+    deduped, dropped = dedupe(filtered)
+    if len(deduped) < validation_n + test_n + 100:
+        raise ValueError(
+            f"only {len(deduped)} usable rows; need validation+test+train"
+        )
+    parts = stratified_split(
+        deduped, {"validation": validation_n, "test": test_n}, seed=seed
+    )
+    train = parts["train"][:max_train] if max_train else parts["train"]
+    validation, test = parts["validation"], parts["test"]
+
+    centroid = TfidfCentroidDetector().fit(
+        [r["text"] for r in train], [r["label"] for r in train]
+    )
+    detectors = {
+        "rules": RulesDetector(),
+        "tfidf-centroid": centroid,
+        "rules+tfidf-centroid": CombinedDetector(centroid),
+    }
+
+    report: dict = {
+        "protocol": {
+            "language_filter": language,
+            "seed": seed,
+            "rows_after_filter": len(filtered),
+            "exact_duplicates_dropped": dropped,
+            "split": {
+                "train": describe(train),
+                "validation": describe(validation),
+                "test": describe(test),
+            },
+            "threshold_tuned_on": "validation",
+            "reported_on": "test",
+            "caveat": (
+                "Random stratified split of a corpus that is not a "
+                "benchmark: near-duplicates may leak across splits, so "
+                "these are in-distribution estimates, not benchmark scores."
+            ),
+        },
+        "detectors": {},
+    }
+
+    val_labels = [r["label"] for r in validation]
+    test_labels = [r["label"] for r in test]
+    for name, detector in detectors.items():
+        val_scores, _ = _score_all(detector, validation)
+        choice = choose_threshold(
+            val_scores, val_labels,
+            min_precision=min_precision, min_recall=min_recall,
+        )
+        threshold = choice["threshold"]
+        test_scores, latencies = _score_all(detector, test)
+        report["detectors"][name] = {
+            "threshold_choice": choice,
+            "test": confusion_at(test_scores, test_labels, threshold).to_dict(),
+            "test_per_domain": _per_domain(test, test_scores, threshold),
+            "test_latency": latency_summary(latencies),
+            "validation_sweep": sweep_thresholds(val_scores, val_labels, steps=21),
+        }
+    return report

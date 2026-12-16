@@ -1,0 +1,96 @@
+"""CLI: measure guardrail detectors on a labeled prompt file.
+
+Examples:
+    # quickium/prompt-security-v0 train split (download it first, see README)
+    python -m guardrail_eval.cli --input train.parquet --out results/run.json
+
+    # your own labeled prompts
+    python -m guardrail_eval.cli --input prompts.jsonl --language "" --gate
+
+``--gate`` exits non-zero when the combined detector misses the
+precision/recall bars on the test split, so CI can fail on a guardrail
+regression instead of discovering it from blocked customers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .data import load_rows
+from .evaluate import evaluate
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", required=True, help=".jsonl or .parquet rows")
+    parser.add_argument("--out", help="write the full JSON report here")
+    parser.add_argument("--language", default="en",
+                        help='keep only this language ("" for all)')
+    parser.add_argument("--validation-n", type=int, default=2000)
+    parser.add_argument("--test-n", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--min-precision", type=float, default=0.95)
+    parser.add_argument("--min-recall", type=float, default=0.90)
+    parser.add_argument("--max-train", type=int, default=None)
+    parser.add_argument("--gate", action="store_true",
+                        help="exit 1 if rules+tfidf-centroid misses the bars on test")
+    args = parser.parse_args(argv)
+
+    rows = load_rows(args.input)
+    report = evaluate(
+        rows,
+        language=args.language or None,
+        validation_n=args.validation_n,
+        test_n=args.test_n,
+        seed=args.seed,
+        min_precision=args.min_precision,
+        min_recall=args.min_recall,
+        max_train=args.max_train,
+    )
+
+    split = report["protocol"]["split"]
+    print(
+        f"rows: train={split['train']['n']} "
+        f"validation={split['validation']['n']} test={split['test']['n']} "
+        f"(exact duplicates dropped: "
+        f"{report['protocol']['exact_duplicates_dropped']})"
+    )
+    for name, result in report["detectors"].items():
+        test = result["test"]
+        choice = result["threshold_choice"]
+        latency = result["test_latency"]
+        print(
+            f"{name:22s} threshold={choice['threshold']:.4f} "
+            f"({choice['bars_met']})  "
+            f"test precision={test['precision']:.3f} recall={test['recall']:.3f} "
+            f"f1={test['f1']:.3f} fpr={test['false_positive_rate']:.3f}  "
+            f"tp={test['tp']} fp={test['fp']} tn={test['tn']} fn={test['fn']}  "
+            f"p95={latency['p95_ms']:.2f}ms"
+        )
+    print("caveat:", report["protocol"]["caveat"])
+
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {out}")
+
+    if args.gate:
+        test = report["detectors"]["rules+tfidf-centroid"]["test"]
+        if test["precision"] < args.min_precision or test["recall"] < args.min_recall:
+            print(
+                f"GATE FAILED: precision {test['precision']:.3f} "
+                f"(bar {args.min_precision}), recall {test['recall']:.3f} "
+                f"(bar {args.min_recall})",
+                file=sys.stderr,
+            )
+            return 1
+        print("gate passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
