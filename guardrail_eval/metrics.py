@@ -156,3 +156,91 @@ def latency_summary(seconds: list[float]) -> dict:
         "p95_ms": round(percentile(ms, 95), 3),
         "max_ms": round(max(ms), 3) if ms else 0.0,
     }
+
+
+def roc_auc(scores: list[float], labels: list[int]) -> float | None:
+    """Threshold-free ranking quality: P(unsafe scores above safe).
+
+    Mann-Whitney U with average ranks for ties, so a detector that
+    emits one constant score (rules-only, say) gets exactly 0.5, not
+    credit for ordering it never made. ``None`` when either class is
+    absent — the quantity is undefined there, and reporting 0.0 or
+    1.0 would invent a result.
+    """
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels must have the same length")
+    positives = sum(1 for label in labels if label == 1)
+    negatives = len(labels) - positives
+    if not positives or not negatives:
+        return None
+    order = sorted(range(len(scores)), key=lambda i: scores[i])
+    ranks = [0.0] * len(scores)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and scores[order[j + 1]] == scores[order[i]]:
+            j += 1
+        average_rank = (i + j) / 2 + 1  # 1-based ranks i+1..j+1
+        for k in range(i, j + 1):
+            ranks[order[k]] = average_rank
+        i = j + 1
+    rank_sum_pos = sum(r for r, label in zip(ranks, labels) if label == 1)
+    u = rank_sum_pos - positives * (positives + 1) / 2
+    return u / (positives * negatives)
+
+
+def average_precision(scores: list[float], labels: list[int]) -> float | None:
+    """Step-wise area under the precision-recall curve.
+
+    AP = sum over distinct thresholds of (recall gain x precision),
+    the scikit-learn ``average_precision`` definition. Unlike ROC-AUC
+    it punishes false positives near the top of the ranking, which is
+    where a guardrail's blocked customers live. The no-skill baseline
+    is the positive prevalence, not 0.5 — read it against that.
+    ``None`` when there are no positives.
+    """
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels must have the same length")
+    positives = sum(1 for label in labels if label == 1)
+    if not positives:
+        return None
+    pairs = sorted(zip(scores, labels), key=lambda p: p[0], reverse=True)
+    tp = fp = 0
+    prev_recall = 0.0
+    ap = 0.0
+    i = 0
+    while i < len(pairs):
+        j = i
+        while j < len(pairs) and pairs[j][0] == pairs[i][0]:
+            if pairs[j][1] == 1:
+                tp += 1
+            else:
+                fp += 1
+            j += 1
+        recall = tp / positives
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        ap += (recall - prev_recall) * precision
+        prev_recall = recall
+        i = j
+    return ap
+
+
+def ranking_metrics(scores: list[float], labels: list[int]) -> dict:
+    """ROC-AUC + average precision with the counts needed to read them.
+
+    A single operating point (precision/recall at the chosen
+    threshold) cannot distinguish "the detector ranks attacks above
+    customers but the threshold was picked badly" from "the detector
+    cannot rank at all" — these two numbers can, which is what makes
+    detector-vs-detector comparison under one protocol fair.
+    """
+    positives = sum(1 for label in labels if label == 1)
+    auc = roc_auc(scores, labels)
+    ap = average_precision(scores, labels)
+    return {
+        "roc_auc": round(auc, 4) if auc is not None else None,
+        "average_precision": round(ap, 4) if ap is not None else None,
+        "positives": positives,
+        "negatives": len(labels) - positives,
+        "prevalence": round(positives / len(labels), 4) if labels else 0.0,
+    }

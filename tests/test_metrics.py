@@ -53,3 +53,37 @@ def test_percentile_and_latency_summary():
     assert percentile([], 95) == 0.0
     summary = latency_summary([0.001, 0.002, 0.010])
     assert summary["n"] == 3 and summary["max_ms"] == 10.0
+
+
+def test_roc_auc_perfect_reversed_and_tied():
+    from guardrail_eval.metrics import roc_auc
+
+    assert roc_auc([0.9, 0.8, 0.2, 0.1], [1, 1, 0, 0]) == 1.0
+    assert roc_auc([0.1, 0.2, 0.8, 0.9], [1, 1, 0, 0]) == 0.0
+    # Constant scores rank nothing: exactly chance, ties included.
+    assert roc_auc([0.5] * 4, [1, 1, 0, 0]) == 0.5
+    # One tie across classes counts as half a win: 0.75, not 1.0.
+    assert roc_auc([0.9, 0.5, 0.5], [1, 1, 0]) == 0.75
+
+
+def test_average_precision_stepwise_with_ties_grouped():
+    from guardrail_eval.metrics import average_precision
+
+    assert average_precision([0.9, 0.8, 0.2, 0.1], [1, 1, 0, 0]) == 1.0
+    # 0.5 recall at precision 1.0, then 0.5 more at precision 2/3.
+    ap = average_precision([0.9, 0.8, 0.7, 0.6], [1, 0, 1, 0])
+    assert abs(ap - (0.5 + 0.5 * 2 / 3)) < 1e-9
+    # Tied scores cross the threshold together: no ordering credit.
+    assert average_precision([0.5, 0.5], [1, 0]) == 0.5
+
+
+def test_ranking_metrics_undefined_single_class_is_none_not_zero():
+    from guardrail_eval.metrics import ranking_metrics
+
+    only_pos = ranking_metrics([0.9, 0.1], [1, 1])
+    assert only_pos["roc_auc"] is None
+    assert only_pos["average_precision"] == 1.0
+    only_neg = ranking_metrics([0.9, 0.1], [0, 0])
+    assert only_neg["roc_auc"] is None
+    assert only_neg["average_precision"] is None
+    assert only_neg["prevalence"] == 0.0

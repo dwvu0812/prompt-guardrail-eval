@@ -68,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
             f"test precision={test['precision']:.3f} recall={test['recall']:.3f} "
             f"f1={test['f1']:.3f} fpr={test['false_positive_rate']:.3f}  "
             f"tp={test['tp']} fp={test['fp']} tn={test['tn']} fn={test['fn']}  "
+            f"roc_auc={result['test_ranking']['roc_auc']} "
+            f"ap={result['test_ranking']['average_precision']}  "
             f"p95={latency['p95_ms']:.2f}ms"
         )
     print("caveat:", report["protocol"]["caveat"])

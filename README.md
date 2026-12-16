@@ -123,7 +123,17 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
 - **Threshold choice** (`guardrail_eval/metrics.py`): preference
   order is stated in code — both bars, then precision bar only, then
   best F1 — and the report always records which case happened.
-- **Tests:** 16 pytest cases covering metric math, honest bar-miss
+- **Ranking metrics:** every report also carries threshold-free
+  ROC-AUC (Mann-Whitney, ties count half) and average precision
+  (step-wise PR area; no-skill baseline is prevalence, not 0.5) on
+  both validation and test. One operating point cannot tell a bad
+  threshold from a detector that cannot rank attacks above
+  customers at all; these can. Undefined cases (single-class
+  split) report `null`, never an invented 0 or 1. The published
+  2026-12-16 results above predate these fields and have not been
+  re-measured with them yet.
+- **Tests:** 20 pytest cases covering metric math (including
+  hand-checked AUC/AP tie cases), honest bar-miss
   reporting, rule precision on benign topic questions, split
   determinism/stratification, and the CLI gate. CI runs them on every
   push; no API key or dataset download needed.

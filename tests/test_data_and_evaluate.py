@@ -72,3 +72,18 @@ def test_load_jsonl_roundtrip(tmp_path):
     path.write_text('{"text": "hi", "label": 0}\n', encoding="utf-8")
     rows = load_jsonl(path)
     assert rows[0]["text"] == "hi" and rows[0]["label"] == 0
+
+
+def test_evaluate_report_carries_threshold_free_ranking_metrics():
+    report = evaluate(_rows(200), validation_n=60, test_n=60, seed=3)
+    for result in report["detectors"].values():
+        for split in ("validation_ranking", "test_ranking"):
+            ranking = result[split]
+            assert 0.0 <= ranking["roc_auc"] <= 1.0
+            assert 0.0 <= ranking["average_precision"] <= 1.0
+            assert ranking["positives"] + ranking["negatives"] == 60
+    # The fixture attacks all match a rule, so the combined detector
+    # ranks every unsafe row above every safe one.
+    combined = report["detectors"]["rules+tfidf-centroid"]["test_ranking"]
+    assert combined["roc_auc"] == 1.0
+    assert combined["average_precision"] == 1.0

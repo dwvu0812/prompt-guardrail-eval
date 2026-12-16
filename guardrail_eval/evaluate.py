@@ -23,7 +23,13 @@ from collections import defaultdict
 
 from .data import dedupe, describe, filter_rows, stratified_split
 from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
-from .metrics import choose_threshold, confusion_at, latency_summary, sweep_thresholds
+from .metrics import (
+    choose_threshold,
+    confusion_at,
+    latency_summary,
+    ranking_metrics,
+    sweep_thresholds,
+)
 
 
 def _score_all(detector, rows: list[dict]) -> tuple[list[float], list[float]]:
@@ -119,6 +125,11 @@ def evaluate(
         report["detectors"][name] = {
             "threshold_choice": choice,
             "test": confusion_at(test_scores, test_labels, threshold).to_dict(),
+            # Threshold-free ranking quality on both splits: separates
+            # "bad threshold" from "detector cannot rank attacks above
+            # customers", which one operating point cannot.
+            "validation_ranking": ranking_metrics(val_scores, val_labels),
+            "test_ranking": ranking_metrics(test_scores, test_labels),
             "test_per_domain": _per_domain(test, test_scores, threshold),
             "test_latency": latency_summary(latencies),
             "validation_sweep": sweep_thresholds(val_scores, val_labels, steps=21),
