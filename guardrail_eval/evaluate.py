@@ -24,6 +24,7 @@ from collections import defaultdict
 from .data import dedupe, describe, filter_rows, stratified_split
 from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
 from .metrics import (
+    bootstrap_ci,
     choose_threshold,
     confusion_at,
     latency_summary,
@@ -68,6 +69,7 @@ def evaluate(
     min_precision: float = 0.95,
     min_recall: float = 0.90,
     max_train: int | None = None,
+    bootstrap_resamples: int = 1000,
 ) -> dict:
     filtered = filter_rows(rows, language=language)
     deduped, dropped = dedupe(filtered)
@@ -125,6 +127,13 @@ def evaluate(
         report["detectors"][name] = {
             "threshold_choice": choice,
             "test": confusion_at(test_scores, test_labels, threshold).to_dict(),
+            # Sampling-noise interval around the test point estimates
+            # at the shipped threshold: is a bar miss real, or is it
+            # 2,000 rows being 2,000 rows? Seeded, so reproducible.
+            "test_bootstrap_ci": bootstrap_ci(
+                test_scores, test_labels, threshold,
+                n_resamples=bootstrap_resamples, seed=seed,
+            ),
             # Threshold-free ranking quality on both splits: separates
             # "bad threshold" from "detector cannot rank attacks above
             # customers", which one operating point cannot.

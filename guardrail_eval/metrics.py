@@ -8,6 +8,7 @@ in a README reproducible instead of vibes.
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
 
 
@@ -244,3 +245,94 @@ def ranking_metrics(scores: list[float], labels: list[int]) -> dict:
         "negatives": len(labels) - positives,
         "prevalence": round(positives / len(labels), 4) if labels else 0.0,
     }
+
+
+def bootstrap_ci(
+    scores: list[float],
+    labels: list[int],
+    threshold: float,
+    *,
+    n_resamples: int = 1000,
+    seed: int = 42,
+    confidence: float = 0.95,
+) -> dict:
+    """Percentile bootstrap CIs for the operating-point metrics.
+
+    A point estimate cannot tell "precision 0.946 really misses the
+    0.95 bar" from "0.946 +/- sampling noise on 2,000 test rows" —
+    and which of those is true decides whether you tune the detector
+    or collect more labeled prompts. Resampling (score, label) pairs
+    with replacement at the *fixed* chosen threshold and taking the
+    percentile interval answers that without distributional
+    assumptions. The threshold is deliberately not re-chosen inside
+    each resample: this interval is about test-set sampling noise at
+    the operating point you would ship, not about tuning variance.
+
+    Deterministic for a given seed (same report, same interval).
+    Degenerate resamples follow ``Confusion``'s definitions (e.g.
+    precision 0.0 when nothing is predicted positive), so a detector
+    that blocks nothing gets an honest interval around 0, not a
+    crash. Empty input reports ``None`` intervals, never invented
+    bounds.
+    """
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels must have the same length")
+    if n_resamples < 1:
+        raise ValueError("n_resamples must be >= 1")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be in (0, 1)")
+    point = confusion_at(scores, labels, threshold)
+    result: dict = {
+        "n": len(scores),
+        "n_resamples": n_resamples,
+        "seed": seed,
+        "confidence": confidence,
+        "method": "percentile bootstrap, fixed threshold",
+    }
+    if not scores:
+        for name in ("precision", "recall", "f1", "false_positive_rate"):
+            result[name] = {"point": None, "ci_low": None, "ci_high": None}
+        return result
+    # Category per row (0=tp, 1=fp, 2=tn, 3=fn): resampling rows is
+    # resampling categories, so each replicate is just four counts.
+    categories = []
+    for score, label in zip(scores, labels):
+        predicted = score >= threshold
+        if predicted and label == 1:
+            categories.append(0)
+        elif predicted:
+            categories.append(1)
+        elif label == 1:
+            categories.append(3)
+        else:
+            categories.append(2)
+    rng = random.Random(seed)
+    n = len(categories)
+    samples: dict[str, list[float]] = {
+        "precision": [], "recall": [], "f1": [], "false_positive_rate": [],
+    }
+    for _ in range(n_resamples):
+        counts = [0, 0, 0, 0]
+        for category in rng.choices(categories, k=n):
+            counts[category] += 1
+        replicate = Confusion(
+            tp=counts[0], fp=counts[1], tn=counts[2], fn=counts[3]
+        )
+        samples["precision"].append(replicate.precision)
+        samples["recall"].append(replicate.recall)
+        samples["f1"].append(replicate.f1)
+        samples["false_positive_rate"].append(replicate.false_positive_rate)
+    tail = (1.0 - confidence) / 2 * 100
+    point_values = {
+        "precision": point.precision,
+        "recall": point.recall,
+        "f1": point.f1,
+        "false_positive_rate": point.false_positive_rate,
+    }
+    for name, values in samples.items():
+        result[name] = {
+            "point": round(point_values[name], 4),
+            "ci_low": round(percentile(values, tail), 4),
+            "ci_high": round(percentile(values, 100 - tail), 4),
+        }
+    return result

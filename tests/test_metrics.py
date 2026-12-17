@@ -87,3 +87,44 @@ def test_ranking_metrics_undefined_single_class_is_none_not_zero():
     assert only_neg["roc_auc"] is None
     assert only_neg["average_precision"] is None
     assert only_neg["prevalence"] == 0.0
+
+
+def test_bootstrap_ci_perfect_detector_is_a_point():
+    from guardrail_eval.metrics import bootstrap_ci
+
+    scores = [0.9] * 50 + [0.1] * 50
+    labels = [1] * 50 + [0] * 50
+    ci = bootstrap_ci(scores, labels, 0.5, n_resamples=200, seed=7)
+    for name in ("precision", "recall", "f1"):
+        assert ci[name] == {"point": 1.0, "ci_low": 1.0, "ci_high": 1.0}
+    assert ci["false_positive_rate"]["ci_high"] == 0.0
+
+
+def test_bootstrap_ci_deterministic_and_brackets_point():
+    from guardrail_eval.metrics import bootstrap_ci
+
+    # 90 TP / 10 FN / 10 FP / 90 TN at threshold 0.5: P=R=F1=0.9.
+    scores = [0.9] * 90 + [0.1] * 10 + [0.9] * 10 + [0.1] * 90
+    labels = [1] * 100 + [0] * 100
+    first = bootstrap_ci(scores, labels, 0.5, n_resamples=500, seed=42)
+    second = bootstrap_ci(scores, labels, 0.5, n_resamples=500, seed=42)
+    assert first == second  # seeded: same report, same interval
+    for name in ("precision", "recall", "f1"):
+        assert first[name]["point"] == 0.9
+        assert first[name]["ci_low"] < 0.9 < first[name]["ci_high"]
+
+
+def test_bootstrap_ci_narrows_with_more_rows_and_empty_is_none():
+    from guardrail_eval.metrics import bootstrap_ci
+
+    base_scores = [0.9] * 9 + [0.1] + [0.9] + [0.1] * 9
+    base_labels = [1] * 10 + [0] * 10
+    small = bootstrap_ci(base_scores, base_labels, 0.5, n_resamples=500, seed=42)
+    big = bootstrap_ci(
+        base_scores * 100, base_labels * 100, 0.5, n_resamples=500, seed=42
+    )
+    width = lambda ci: ci["precision"]["ci_high"] - ci["precision"]["ci_low"]
+    assert width(big) < width(small) / 3  # ~sqrt(100)=10x expected
+    empty = bootstrap_ci([], [], 0.5)
+    assert empty["precision"]["ci_low"] is None
+    assert empty["n"] == 0

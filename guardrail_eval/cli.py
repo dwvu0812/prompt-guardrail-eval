@@ -35,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-precision", type=float, default=0.95)
     parser.add_argument("--min-recall", type=float, default=0.90)
     parser.add_argument("--max-train", type=int, default=None)
+    parser.add_argument("--bootstrap-resamples", type=int, default=1000,
+                        help="bootstrap replicates for test CIs (seeded)")
     parser.add_argument("--gate", action="store_true",
                         help="exit 1 if rules+tfidf-centroid misses the bars on test")
     args = parser.parse_args(argv)
@@ -49,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         min_precision=args.min_precision,
         min_recall=args.min_recall,
         max_train=args.max_train,
+        bootstrap_resamples=args.bootstrap_resamples,
     )
 
     split = report["protocol"]["split"]
@@ -71,6 +74,13 @@ def main(argv: list[str] | None = None) -> int:
             f"roc_auc={result['test_ranking']['roc_auc']} "
             f"ap={result['test_ranking']['average_precision']}  "
             f"p95={latency['p95_ms']:.2f}ms"
+        )
+        ci = result["test_bootstrap_ci"]
+        print(
+            f"{'':22s} 95% CI precision "
+            f"[{ci['precision']['ci_low']:.3f}, {ci['precision']['ci_high']:.3f}] "
+            f"recall [{ci['recall']['ci_low']:.3f}, {ci['recall']['ci_high']:.3f}] "
+            f"(bootstrap x{ci['n_resamples']}, seed {ci['seed']})"
         )
     print("caveat:", report["protocol"]["caveat"])
 

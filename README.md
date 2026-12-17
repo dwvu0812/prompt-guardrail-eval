@@ -51,6 +51,20 @@ not a rounding error to hide: a cheap local centroid gets close, and
 closing the last point is what a hosted embedding model or a
 fine-tuned classifier has to justify its cost against.
 
+**Is that miss real, or sampling noise?** The harness now reports a
+seeded percentile-bootstrap 95% CI at the shipped threshold
+(`test_bootstrap_ci` in every report). Computed from the published
+test confusion counts above (10,000 resamples, seed 42 — the dataset
+itself was not re-run), the combined detector's intervals are
+precision 0.946 **[0.932, 0.960]** and recall 0.895 **[0.876,
+0.913]**: both bars (0.95 / 0.90) sit *inside* the intervals, so on
+2,000 test rows the miss is not statistically distinguishable from
+meeting them — and, symmetrically, meeting them would not have
+proven much either. The honest next step is more labeled rows (or a
+better detector), not threshold fiddling. Near-duplicate leakage
+(below) means rows are not fully independent, so these intervals
+understate true uncertainty; treat them as a floor.
+
 ### Failure log (test split, combined detector)
 
 - **Rules alone are precise and mostly blind:** precision 1.000,
@@ -132,8 +146,15 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   split) report `null`, never an invented 0 or 1. The published
   2026-12-16 results above predate these fields and have not been
   re-measured with them yet.
-- **Tests:** 20 pytest cases covering metric math (including
-  hand-checked AUC/AP tie cases), honest bar-miss
+- **Uncertainty:** every report carries a seeded percentile-bootstrap
+  95% CI (`test_bootstrap_ci`, `--bootstrap-resamples`) for precision,
+  recall, F1 and FPR at the shipped threshold — threshold fixed, so
+  the interval is test-set sampling noise, not tuning variance. A bar
+  inside the interval means "not distinguishable on this many rows",
+  in either direction.
+- **Tests:** 23 pytest cases covering metric math (including
+  hand-checked AUC/AP tie cases and bootstrap determinism/width),
+  honest bar-miss
   reporting, rule precision on benign topic questions, split
   determinism/stratification, and the CLI gate. CI runs them on every
   push; no API key or dataset download needed.
