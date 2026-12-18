@@ -37,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-train", type=int, default=None)
     parser.add_argument("--bootstrap-resamples", type=int, default=1000,
                         help="bootstrap replicates for test CIs (seeded)")
+    parser.add_argument("--fp-cost", type=float, default=1.0,
+                        help="cost of blocking one safe prompt (ratio only)")
+    parser.add_argument("--fn-cost", type=float, default=1.0,
+                        help="cost of missing one unsafe prompt (ratio only)")
     parser.add_argument("--gate", action="store_true",
                         help="exit 1 if rules+tfidf-centroid misses the bars on test")
     args = parser.parse_args(argv)
@@ -52,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         min_recall=args.min_recall,
         max_train=args.max_train,
         bootstrap_resamples=args.bootstrap_resamples,
+        fp_cost=args.fp_cost,
+        fn_cost=args.fn_cost,
     )
 
     split = report["protocol"]["split"]
@@ -81,6 +87,19 @@ def main(argv: list[str] | None = None) -> int:
             f"[{ci['precision']['ci_low']:.3f}, {ci['precision']['ci_high']:.3f}] "
             f"recall [{ci['recall']['ci_low']:.3f}, {ci['recall']['ci_high']:.3f}] "
             f"(bootstrap x{ci['n_resamples']}, seed {ci['seed']})"
+        )
+        cost = result["cost_analysis"]
+        baselines = cost["validation_choice"][
+            "validation_baselines_cost_per_1000"
+        ]
+        print(
+            f"{'':22s} cost fp={cost['fp_cost']:g} fn={cost['fn_cost']:g}: "
+            f"test cost/1000 shipped="
+            f"{cost['test_at_shipped_threshold']['cost_per_1000']:.1f} "
+            f"cost-optimal(validation t="
+            f"{cost['validation_choice']['threshold']:.4f})="
+            f"{cost['test_at_cost_optimal_threshold']['cost_per_1000']:.1f} "
+            f"validation block-nothing={baselines['block_nothing']:.1f}"
         )
     print("caveat:", report["protocol"]["caveat"])
 

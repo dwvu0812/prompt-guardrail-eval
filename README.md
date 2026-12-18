@@ -98,6 +98,11 @@ any JSONL file for exactly that.
 # Your own labeled prompts: {"text": ..., "label": 0|1, "domain": ..., "language": ...}
 python -m guardrail_eval.cli --input prompts.jsonl --language "" --out results/run.json
 
+# Price the errors asymmetrically (missed attack = 5 blocked customers):
+# the report adds a validation-chosen cost-optimal threshold, priced on test
+python -m guardrail_eval.cli --input prompts.jsonl --language "" \
+    --fp-cost 1 --fn-cost 5
+
 # Fail CI when the combined detector misses your bars on the test split
 python -m guardrail_eval.cli --input prompts.jsonl --language "" \
     --min-precision 0.95 --min-recall 0.90 --gate
@@ -152,8 +157,22 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   the interval is test-set sampling noise, not tuning variance. A bar
   inside the interval means "not distinguishable on this many rows",
   in either direction.
-- **Tests:** 23 pytest cases covering metric math (including
-  hand-checked AUC/AP tie cases and bootstrap determinism/width),
+- **Cost-sensitive operating point:** F1 prices a blocked customer
+  (FP) the same as a missed attack (FN); production rarely does.
+  `--fp-cost` / `--fn-cost` set the ratio, the cost-optimal threshold
+  is chosen on validation like the shipped one and only priced on
+  test (`cost_analysis` in every report), next to the trivial-policy
+  baselines — block nothing, block everything — so "the guardrail
+  helps" is checked, not assumed. Arithmetic on the published test
+  counts above (not a dataset re-run): at FP=1, FN=5 the combined
+  detector costs (54 + 5x112)/2 = **307 units per 1,000 prompts**,
+  versus 468.5 for block-everything, 2,245 for rules-only and
+  2,657.5 for block-nothing. Whether a different threshold beats 307
+  on this corpus is **not measured** — that needs the dataset re-run
+  with the new fields, same caveat as the ranking metrics.
+- **Tests:** 28 pytest cases covering metric math (including
+  hand-checked AUC/AP tie cases, bootstrap determinism/width, and
+  cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
   reporting, rule precision on benign topic questions, split
   determinism/stratification, and the CLI gate. CI runs them on every

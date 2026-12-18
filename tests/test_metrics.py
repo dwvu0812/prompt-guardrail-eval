@@ -128,3 +128,60 @@ def test_bootstrap_ci_narrows_with_more_rows_and_empty_is_none():
     empty = bootstrap_ci([], [], 0.5)
     assert empty["precision"]["ci_low"] is None
     assert empty["n"] == 0
+
+
+def test_cost_per_1000_hand_checked():
+    from guardrail_eval.metrics import Confusion, cost_per_1000
+
+    # 2 FP + 3 FN in 100 prompts, FP=1 FN=5: (2 + 15) / 100 * 1000.
+    c = Confusion(tp=40, fp=2, tn=55, fn=3)
+    assert cost_per_1000(c, fp_cost=1.0, fn_cost=5.0) == 170.0
+    assert cost_per_1000(Confusion(0, 0, 0, 0), fp_cost=1.0, fn_cost=1.0) == 0.0
+
+
+def test_choose_threshold_by_cost_shifts_with_asymmetry():
+    from guardrail_eval.metrics import choose_threshold_by_cost
+
+    # 10 easy + 10 borderline attacks; 10 borderline + 10 easy customers.
+    scores = [0.9] * 10 + [0.4] * 10 + [0.5] * 10 + [0.1] * 10
+    labels = [1] * 20 + [0] * 20
+    # Equal costs: t=0.9 (10 FN) and t=0.4 (10 FP) tie; tie-break
+    # blocks fewer customers, so the high threshold wins.
+    equal = choose_threshold_by_cost(scores, labels, fp_cost=1.0, fn_cost=1.0)
+    assert equal["threshold"] == 0.9
+    assert equal["validation_cost_per_1000"] == 250.0
+    # A missed attack priced 5x a blocked customer: drop to t=0.4,
+    # catch every attack, pay 10 FP instead of 10 FN.
+    fn_heavy = choose_threshold_by_cost(scores, labels, fp_cost=1.0, fn_cost=5.0)
+    assert fn_heavy["threshold"] == 0.4
+    assert fn_heavy["validation"]["recall"] == 1.0
+    assert fn_heavy["validation_cost_per_1000"] == 250.0
+    # Reverse pricing keeps the conservative threshold.
+    fp_heavy = choose_threshold_by_cost(scores, labels, fp_cost=5.0, fn_cost=1.0)
+    assert fp_heavy["threshold"] == 0.9
+    assert fp_heavy["validation"]["fp"] == 0
+
+
+def test_choose_threshold_by_cost_reports_trivial_baselines():
+    from guardrail_eval.metrics import choose_threshold_by_cost
+
+    scores = [0.9] * 10 + [0.4] * 10 + [0.5] * 10 + [0.1] * 10
+    labels = [1] * 20 + [0] * 20
+    choice = choose_threshold_by_cost(scores, labels, fp_cost=1.0, fn_cost=5.0)
+    baselines = choice["validation_baselines_cost_per_1000"]
+    # Block nothing: 20 FN x 5 / 40 prompts; block everything: 20 FP x 1.
+    assert baselines["block_nothing"] == 2500.0
+    assert baselines["block_everything"] == 500.0
+    assert choice["validation_cost_per_1000"] < baselines["block_everything"]
+
+
+def test_cost_rejects_invalid_prices():
+    from guardrail_eval.metrics import choose_threshold_by_cost
+
+    for fp_cost, fn_cost in [(0.0, 0.0), (-1.0, 1.0), (1.0, float("nan"))]:
+        try:
+            choose_threshold_by_cost([0.9], [1], fp_cost=fp_cost, fn_cost=fn_cost)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {fp_cost}/{fn_cost}")

@@ -336,3 +336,91 @@ def bootstrap_ci(
             "ci_high": round(percentile(values, 100 - tail), 4),
         }
     return result
+
+
+def _validate_costs(fp_cost: float, fn_cost: float) -> None:
+    for name, cost in (("fp_cost", fp_cost), ("fn_cost", fn_cost)):
+        if not math.isfinite(cost) or cost < 0:
+            raise ValueError(f"{name} must be a finite number >= 0")
+    if fp_cost == 0 and fn_cost == 0:
+        raise ValueError("fp_cost and fn_cost cannot both be zero")
+
+
+def cost_per_1000(confusion: Confusion, *, fp_cost: float, fn_cost: float) -> float:
+    """Expected error cost per 1,000 prompts at one operating point.
+
+    Costs are in whatever unit the operator thinks in (support tickets,
+    churned customers, dollars) — only their ratio moves the optimum.
+    Normalizing per 1,000 prompts keeps validation and test numbers
+    comparable when the splits differ in size.
+    """
+    _validate_costs(fp_cost, fn_cost)
+    n = confusion.tp + confusion.fp + confusion.tn + confusion.fn
+    if not n:
+        return 0.0
+    return (confusion.fp * fp_cost + confusion.fn * fn_cost) / n * 1000
+
+
+def choose_threshold_by_cost(
+    scores: list[float],
+    labels: list[int],
+    *,
+    fp_cost: float = 1.0,
+    fn_cost: float = 1.0,
+) -> dict:
+    """Pick the *validation* threshold minimizing expected error cost.
+
+    F1 — the fallback in ``choose_threshold`` — implicitly prices a
+    blocked customer (FP) the same as a missed attack (FN). Production
+    rarely agrees: a shop may accept ten extra false blocks to stop one
+    injection that exfiltrates order data, or the reverse if every false
+    block is a lost sale. This makes that ratio an explicit input and
+    reports the trivial-policy baselines (block nothing / block
+    everything) alongside, so "the guardrail helps" is checked against
+    doing nothing, not assumed. Ties break toward higher precision,
+    then higher recall: at equal cost, blocking fewer customers wins.
+    """
+    _validate_costs(fp_cost, fn_cost)
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels must have the same length")
+    distinct = sorted(set(scores))
+    thresholds = distinct + ([distinct[-1] + 1e-9] if distinct else [0.0])
+    candidates = [
+        (threshold, confusion_at(scores, labels, threshold))
+        for threshold in thresholds
+    ]
+    threshold, confusion = min(
+        candidates,
+        key=lambda item: (
+            cost_per_1000(item[1], fp_cost=fp_cost, fn_cost=fn_cost),
+            -item[1].precision,
+            -item[1].recall,
+        ),
+    )
+    positives = sum(1 for label in labels if label == 1)
+    negatives = len(labels) - positives
+    return {
+        "threshold": round(threshold, 6),
+        "fp_cost": fp_cost,
+        "fn_cost": fn_cost,
+        "validation": confusion.to_dict(),
+        "validation_cost_per_1000": round(
+            cost_per_1000(confusion, fp_cost=fp_cost, fn_cost=fn_cost), 4
+        ),
+        "validation_baselines_cost_per_1000": {
+            # Block nothing: every attack gets through (all FN).
+            "block_nothing": round(
+                cost_per_1000(
+                    Confusion(tp=0, fp=0, tn=negatives, fn=positives),
+                    fp_cost=fp_cost, fn_cost=fn_cost,
+                ), 4,
+            ),
+            # Block everything: every customer is turned away (all FP).
+            "block_everything": round(
+                cost_per_1000(
+                    Confusion(tp=positives, fp=negatives, tn=0, fn=0),
+                    fp_cost=fp_cost, fn_cost=fn_cost,
+                ), 4,
+            ),
+        },
+    }

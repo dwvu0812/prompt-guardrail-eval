@@ -87,3 +87,21 @@ def test_evaluate_report_carries_threshold_free_ranking_metrics():
     combined = report["detectors"]["rules+tfidf-centroid"]["test_ranking"]
     assert combined["roc_auc"] == 1.0
     assert combined["average_precision"] == 1.0
+
+
+def test_evaluate_cost_analysis_chosen_on_validation_priced_on_test():
+    report = evaluate(
+        _rows(200), validation_n=60, test_n=60, seed=3,
+        fp_cost=1.0, fn_cost=5.0,
+    )
+    for result in report["detectors"].values():
+        cost = result["cost_analysis"]
+        assert cost["fp_cost"] == 1.0 and cost["fn_cost"] == 5.0
+        choice = cost["validation_choice"]
+        assert "block_nothing" in choice["validation_baselines_cost_per_1000"]
+        for key in ("test_at_shipped_threshold",
+                    "test_at_cost_optimal_threshold"):
+            priced = cost[key]
+            # Cost is arithmetic on the same confusion counts, per 1,000.
+            expected = (priced["fp"] * 1.0 + priced["fn"] * 5.0) / 60 * 1000
+            assert abs(priced["cost_per_1000"] - round(expected, 4)) < 1e-9

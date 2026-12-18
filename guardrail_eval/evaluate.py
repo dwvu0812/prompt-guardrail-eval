@@ -26,7 +26,9 @@ from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
 from .metrics import (
     bootstrap_ci,
     choose_threshold,
+    choose_threshold_by_cost,
     confusion_at,
+    cost_per_1000,
     latency_summary,
     ranking_metrics,
     sweep_thresholds,
@@ -70,6 +72,8 @@ def evaluate(
     min_recall: float = 0.90,
     max_train: int | None = None,
     bootstrap_resamples: int = 1000,
+    fp_cost: float = 1.0,
+    fn_cost: float = 1.0,
 ) -> dict:
     filtered = filter_rows(rows, language=language)
     deduped, dropped = dedupe(filtered)
@@ -124,6 +128,17 @@ def evaluate(
         )
         threshold = choice["threshold"]
         test_scores, latencies = _score_all(detector, test)
+        # Cost-optimal operating point, chosen on validation like the
+        # shipped threshold and only *priced* on test: F1 prices a
+        # blocked customer the same as a missed attack, production
+        # usually does not, so the ratio is an explicit input.
+        cost_choice = choose_threshold_by_cost(
+            val_scores, val_labels, fp_cost=fp_cost, fn_cost=fn_cost
+        )
+        shipped_test = confusion_at(test_scores, test_labels, threshold)
+        cost_optimal_test = confusion_at(
+            test_scores, test_labels, cost_choice["threshold"]
+        )
         report["detectors"][name] = {
             "threshold_choice": choice,
             "test": confusion_at(test_scores, test_labels, threshold).to_dict(),
@@ -142,5 +157,26 @@ def evaluate(
             "test_per_domain": _per_domain(test, test_scores, threshold),
             "test_latency": latency_summary(latencies),
             "validation_sweep": sweep_thresholds(val_scores, val_labels, steps=21),
+            "cost_analysis": {
+                "fp_cost": fp_cost,
+                "fn_cost": fn_cost,
+                "validation_choice": cost_choice,
+                "test_at_shipped_threshold": {
+                    **shipped_test.to_dict(),
+                    "cost_per_1000": round(
+                        cost_per_1000(
+                            shipped_test, fp_cost=fp_cost, fn_cost=fn_cost
+                        ), 4,
+                    ),
+                },
+                "test_at_cost_optimal_threshold": {
+                    **cost_optimal_test.to_dict(),
+                    "cost_per_1000": round(
+                        cost_per_1000(
+                            cost_optimal_test, fp_cost=fp_cost, fn_cost=fn_cost
+                        ), 4,
+                    ),
+                },
+            },
         }
     return report
