@@ -20,7 +20,7 @@ here is a local TF-IDF centroid, CPU-only, no API key — and fixes the
 protocol: the threshold is tuned on a validation split and reported
 on a test split that neither fitting nor tuning touched.
 
-## Measured results (2026-12-16)
+## Measured results (2026-12-16, re-run 2026-12-18)
 
 Dataset: [quickium/prompt-security-v0](https://huggingface.co/datasets/quickium/prompt-security-v0)
 `train` split only (the commercial-clean split; `train_nc` is CC BY-NC
@@ -29,8 +29,14 @@ exact-duplicate texts dropped (0 found), stratified by (label, domain)
 with seed 42 into train 33,070 / validation 2,000 / test 2,000.
 Threshold chosen on validation under bars precision ≥ 0.95 and
 recall ≥ 0.90; numbers below are the untouched **test** split.
-Full aggregate report: [`results/quickium-train-en-2026-12-16.json`](results/quickium-train-en-2026-12-16.json)
-(no raw dataset rows are redistributed — see Licensing).
+Full aggregate reports:
+[`results/quickium-train-en-2026-12-16.json`](results/quickium-train-en-2026-12-16.json)
+and the 2026-12-18 re-run with ranking, bootstrap-CI and cost fields,
+[`results/quickium-train-en-2026-12-18.json`](results/quickium-train-en-2026-12-18.json)
+(no raw dataset rows are redistributed — see Licensing). The re-run
+reproduced every test confusion count in the table below exactly —
+the protocol is deterministic given the seed; only the latency column
+is machine-dependent (combined p95 1.00 ms on the re-run machine).
 
 | Detector | Threshold | Precision | Recall | F1 | False-positive rate | TP / FP / TN / FN | p95 latency* |
 |---|---:|---:|---:|---:|---:|---|---:|
@@ -53,9 +59,8 @@ fine-tuned classifier has to justify its cost against.
 
 **Is that miss real, or sampling noise?** The harness now reports a
 seeded percentile-bootstrap 95% CI at the shipped threshold
-(`test_bootstrap_ci` in every report). Computed from the published
-test confusion counts above (10,000 resamples, seed 42 — the dataset
-itself was not re-run), the combined detector's intervals are
+(`test_bootstrap_ci` in every report). In the 2026-12-18 re-run
+(10,000 resamples, seed 42), the combined detector's intervals are
 precision 0.946 **[0.932, 0.960]** and recall 0.895 **[0.876,
 0.913]**: both bars (0.95 / 0.90) sit *inside* the intervals, so on
 2,000 test rows the miss is not statistically distinguishable from
@@ -64,6 +69,42 @@ proven much either. The honest next step is more labeled rows (or a
 better detector), not threshold fiddling. Near-duplicate leakage
 (below) means rows are not fully independent, so these intervals
 understate true uncertainty; treat them as a floor.
+
+### Ranking and cost-sensitive operating point (2026-12-18 re-run)
+
+Threshold-free ranking on the test split (AP no-skill baseline is the
+prevalence, 0.532):
+
+| Detector | ROC-AUC | Average precision |
+|---|---:|---:|
+| Rules (6 regexes) | 0.578 | 0.604 |
+| TF-IDF centroid (local) | 0.973 | 0.979 |
+| Rules + TF-IDF centroid | **0.974** | **0.979** |
+
+The centroid ranks attacks above safe prompts well; the constraint is
+the operating point, not the ranking. The rules barely rank at all
+(0.578) — their precision comes from firing rarely, not from scoring.
+
+Pricing errors asymmetrically (FP = 1, FN = 5) and choosing the
+threshold on validation under that pricing, then pricing it on test:
+
+| Combined detector | Threshold | Precision | Recall | FP / FN | Cost per 1,000 prompts |
+|---|---:|---:|---:|---:|---:|
+| Shipped (precision-bar) point | 0.015 | 0.946 | 0.895 | 54 / 112 | 307.0 |
+| Cost-optimal point | −0.004 | 0.843 | 0.957 | 190 / 46 | **210.0** |
+| Block everything | — | 0.532 | 1.000 | 937 / 0 | 468.5 |
+| Block nothing | — | — | 0.000 | 0 / 1,063 | 2,657.5 |
+
+At a 5:1 price ratio the cheaper point blocks 136 more safe prompts
+per 2,000 to catch 66 more attacks — worth it only if a missed attack
+really costs five blocked customers in your deployment; the harness
+reports the tradeoff, it does not pick your ratio. The validation
+cost at that threshold was 206.5 per 1,000, close to the 210.0 it
+priced at on test, so the choice was not validation overfitting
+within this corpus (same leakage caveat as every number here). For
+the rules alone, the cost-optimal "threshold" degenerates to block
+everything (468.5) — a detector that cannot rank has no cheap
+operating point.
 
 ### Failure log (test split, combined detector)
 
@@ -117,7 +158,8 @@ python -c "from huggingface_hub import hf_hub_download; \
   hf_hub_download('quickium/prompt-security-v0', 'train.parquet', \
   repo_type='dataset', local_dir='.')"
 python -m guardrail_eval.cli --input train.parquet \
-    --out results/quickium-train-en-2026-12-16.json
+    --fp-cost 1 --fn-cost 5 --bootstrap-resamples 10000 \
+    --out results/quickium-train-en-2026-12-18.json
 ```
 
 ## How it works
@@ -148,9 +190,9 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   both validation and test. One operating point cannot tell a bad
   threshold from a detector that cannot rank attacks above
   customers at all; these can. Undefined cases (single-class
-  split) report `null`, never an invented 0 or 1. The published
-  2026-12-16 results above predate these fields and have not been
-  re-measured with them yet.
+  split) report `null`, never an invented 0 or 1. Measured on this
+  corpus in the 2026-12-18 re-run above (combined ROC-AUC 0.974,
+  AP 0.979).
 - **Uncertainty:** every report carries a seeded percentile-bootstrap
   95% CI (`test_bootstrap_ci`, `--bootstrap-resamples`) for precision,
   recall, F1 and FPR at the shipped threshold — threshold fixed, so
@@ -163,13 +205,12 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   is chosen on validation like the shipped one and only priced on
   test (`cost_analysis` in every report), next to the trivial-policy
   baselines — block nothing, block everything — so "the guardrail
-  helps" is checked, not assumed. Arithmetic on the published test
-  counts above (not a dataset re-run): at FP=1, FN=5 the combined
-  detector costs (54 + 5x112)/2 = **307 units per 1,000 prompts**,
-  versus 468.5 for block-everything, 2,245 for rules-only and
-  2,657.5 for block-nothing. Whether a different threshold beats 307
-  on this corpus is **not measured** — that needs the dataset re-run
-  with the new fields, same caveat as the ranking metrics.
+  helps" is checked, not assumed. Measured in the 2026-12-18
+  re-run at FP=1, FN=5: the shipped threshold costs **307 units per
+  1,000 prompts** on test, the validation-chosen cost-optimal
+  threshold prices at **210.0**, versus 468.5 for block-everything,
+  2,245 for rules-only at its shipped point and 2,657.5 for
+  block-nothing (full tradeoff table above).
 - **Tests:** 28 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
