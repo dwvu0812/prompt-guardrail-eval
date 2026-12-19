@@ -20,7 +20,7 @@ here is a local TF-IDF centroid, CPU-only, no API key — and fixes the
 protocol: the threshold is tuned on a validation split and reported
 on a test split that neither fitting nor tuning touched.
 
-## Measured results (2026-12-16, re-run 2026-12-18)
+## Measured results (2026-12-16, re-runs 2026-12-18 and 2026-12-19)
 
 Dataset: [quickium/prompt-security-v0](https://huggingface.co/datasets/quickium/prompt-security-v0)
 `train` split only (the commercial-clean split; `train_nc` is CC BY-NC
@@ -31,8 +31,10 @@ Threshold chosen on validation under bars precision ≥ 0.95 and
 recall ≥ 0.90; numbers below are the untouched **test** split.
 Full aggregate reports:
 [`results/quickium-train-en-2026-12-16.json`](results/quickium-train-en-2026-12-16.json)
-and the 2026-12-18 re-run with ranking, bootstrap-CI and cost fields,
-[`results/quickium-train-en-2026-12-18.json`](results/quickium-train-en-2026-12-18.json)
+the 2026-12-18 re-run with ranking, bootstrap-CI and cost fields,
+[`results/quickium-train-en-2026-12-18.json`](results/quickium-train-en-2026-12-18.json),
+and the 2026-12-19 re-run adding measured near-duplicate leakage,
+[`results/quickium-train-en-2026-12-19.json`](results/quickium-train-en-2026-12-19.json)
 (no raw dataset rows are redistributed — see Licensing). The re-run
 reproduced every test confusion count in the table below exactly —
 the protocol is deterministic given the seed; only the latency column
@@ -133,6 +135,19 @@ about performance on your traffic. Measure on your own labeled
 prompts before choosing a threshold for production; the harness takes
 any JSONL file for exactly that.
 
+That leakage is now measured, not just caveated (2026-12-19 re-run,
+which reproduced every test confusion count above exactly): at token
+Jaccard ≥ 0.8, **40 of 2,000 test rows (2.0%)** have a near-duplicate
+in the 33,070-row train split, and 47 of 2,000 validation rows
+(2.35%) do — every flagged row's best match carries the **same
+label**, so this is the inflating kind of leakage, not label noise.
+2% same-label leakage cannot explain a precision/recall miss of
+~0.5 points by itself, but it does mean the bootstrap intervals above
+understate true uncertainty (rows are not independent), exactly as
+stated there. Every report now carries this as
+`protocol.near_duplicate_overlap` (exact prefix-filtered Jaccard, not
+a sample), so the number travels with the metrics it qualifies.
+
 ## Usage
 
 ```bash
@@ -159,7 +174,7 @@ python -c "from huggingface_hub import hf_hub_download; \
   repo_type='dataset', local_dir='.')"
 python -m guardrail_eval.cli --input train.parquet \
     --fp-cost 1 --fn-cost 5 --bootstrap-resamples 10000 \
-    --out results/quickium-train-en-2026-12-18.json
+    --out results/quickium-train-en-2026-12-19.json
 ```
 
 ## How it works
@@ -211,12 +226,23 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   threshold prices at **210.0**, versus 468.5 for block-everything,
   2,245 for rules-only at its shipped point and 2,657.5 for
   block-nothing (full tradeoff table above).
-- **Tests:** 28 pytest cases covering metric math (including
+- **Leakage measurement:** exact dedupe cannot catch a one-word
+  paraphrase sitting in both train and test, so every report measures
+  it (`protocol.near_duplicate_overlap`): share of validation/test
+  rows with a train near-duplicate at token Jaccard ≥ 0.8, split by
+  whether the best match carries the same label (inflating leakage)
+  or the opposite one (label noise). Exact prefix-filtered set
+  similarity join, verified against brute force in the tests — no
+  sampling. On this corpus: 2.0% of test rows, all same-label
+  (2026-12-19 re-run, caveat section above).
+- **Tests:** 32 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
   reporting, rule precision on benign topic questions, split
-  determinism/stratification, and the CLI gate. CI runs them on every
+  determinism/stratification, near-duplicate leakage (including a
+  brute-force equivalence check of the prefix filter), and the CLI
+  gate. CI runs them on every
   push; no API key or dataset download needed.
 
 ## Licensing

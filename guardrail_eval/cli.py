@@ -101,6 +101,14 @@ def main(argv: list[str] | None = None) -> int:
             f"{cost['test_at_cost_optimal_threshold']['cost_per_1000']:.1f} "
             f"validation block-nothing={baselines['block_nothing']:.1f}"
         )
+    overlap = report["protocol"]["near_duplicate_overlap"]["test_vs_train"]
+    print(
+        f"near-duplicate leakage: {overlap['queries_with_near_duplicate']}"
+        f"/{overlap['query_n']} test rows have a train near-duplicate "
+        f"(token Jaccard >= {overlap['threshold']}, "
+        f"rate={overlap['rate']}, same-label among flagged="
+        f"{overlap['same_label_rate_among_flagged']})"
+    )
     print("caveat:", report["protocol"]["caveat"])
 
     if args.out:

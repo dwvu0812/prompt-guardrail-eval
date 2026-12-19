@@ -21,7 +21,13 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 
-from .data import dedupe, describe, filter_rows, stratified_split
+from .data import (
+    dedupe,
+    describe,
+    filter_rows,
+    near_duplicate_overlap,
+    stratified_split,
+)
 from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
 from .metrics import (
     bootstrap_ci,
@@ -109,6 +115,17 @@ def evaluate(
             },
             "threshold_tuned_on": "validation",
             "reported_on": "test",
+            # Measured leakage, not just the caveat below: share of
+            # held-out rows with a token-Jaccard >= 0.8 near-duplicate
+            # in train (exact dedupe cannot catch paraphrases).
+            # Validation-vs-train matters too — it is where the
+            # threshold was chosen.
+            "near_duplicate_overlap": {
+                "validation_vs_train": near_duplicate_overlap(
+                    train, validation
+                ),
+                "test_vs_train": near_duplicate_overlap(train, test),
+            },
             "caveat": (
                 "Random stratified split of a corpus that is not a "
                 "benchmark: near-duplicates may leak across splits, so "
