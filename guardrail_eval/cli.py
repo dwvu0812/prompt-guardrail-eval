@@ -45,20 +45,28 @@ def main(argv: list[str] | None = None) -> int:
                         help="exit 1 if rules+tfidf-centroid misses the bars on test")
     args = parser.parse_args(argv)
 
-    rows = load_rows(args.input)
-    report = evaluate(
-        rows,
-        language=args.language or None,
-        validation_n=args.validation_n,
-        test_n=args.test_n,
-        seed=args.seed,
-        min_precision=args.min_precision,
-        min_recall=args.min_recall,
-        max_train=args.max_train,
-        bootstrap_resamples=args.bootstrap_resamples,
-        fp_cost=args.fp_cost,
-        fn_cost=args.fn_cost,
-    )
+    try:
+        rows = load_rows(args.input)
+        report = evaluate(
+            rows,
+            language=args.language or None,
+            validation_n=args.validation_n,
+            test_n=args.test_n,
+            seed=args.seed,
+            min_precision=args.min_precision,
+            min_recall=args.min_recall,
+            max_train=args.max_train,
+            bootstrap_resamples=args.bootstrap_resamples,
+            fp_cost=args.fp_cost,
+            fn_cost=args.fn_cost,
+        )
+    except (OSError, ValueError) as exc:
+        # Bad input path/format or invalid protocol parameter: a
+        # usage error (exit 2), not a gate verdict and not a traceback.
+        # In particular an out-of-range bar must never reach the gate,
+        # where a negative bar would pass unconditionally.
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     split = report["protocol"]["split"]
     print(

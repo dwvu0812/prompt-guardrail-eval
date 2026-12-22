@@ -18,6 +18,7 @@ in-distribution estimate and say so wherever you publish it.
 
 from __future__ import annotations
 
+import math
 import time
 from collections import defaultdict
 
@@ -67,6 +68,69 @@ def _per_domain(rows: list[dict], scores: list[float], threshold: float) -> dict
     return out
 
 
+def _validate_params(
+    *,
+    validation_n: int,
+    test_n: int,
+    seed: int,
+    min_precision: float,
+    min_recall: float,
+    max_train: int | None,
+    bootstrap_resamples: int,
+    fp_cost: float,
+    fn_cost: float,
+) -> None:
+    """Reject protocol parameters that would silently corrupt the run.
+
+    Without this, a negative ``--min-precision`` makes the CI gate
+    pass unconditionally, ``max_train=-5`` slices train to
+    ``train[:-5]`` instead of capping it, ``max_train=0`` is ignored
+    as falsy, and a NaN bar compares False everywhere so the report
+    reads as an honest bar miss. Fail before any row is scored,
+    naming the parameter.
+    """
+    for name, value in (
+        ("validation_n", validation_n),
+        ("test_n", test_n),
+        ("bootstrap_resamples", bootstrap_resamples),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    if max_train is not None and (
+        isinstance(max_train, bool)
+        or not isinstance(max_train, int)
+        or max_train < 1
+    ):
+        raise ValueError(
+            f"max_train must be a positive integer or None, got {max_train!r}"
+        )
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    for name, value in (
+        ("min_precision", min_precision),
+        ("min_recall", min_recall),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 <= value <= 1
+        ):
+            raise ValueError(f"{name} must be in [0, 1], got {value!r}")
+    for name, value in (("fp_cost", fp_cost), ("fn_cost", fn_cost)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError(
+                f"{name} must be a finite number >= 0, got {value!r}"
+            )
+    if fp_cost == 0 and fn_cost == 0:
+        raise ValueError("fp_cost and fn_cost cannot both be zero")
+
+
 def evaluate(
     rows: list[dict],
     *,
@@ -81,6 +145,17 @@ def evaluate(
     fp_cost: float = 1.0,
     fn_cost: float = 1.0,
 ) -> dict:
+    _validate_params(
+        validation_n=validation_n,
+        test_n=test_n,
+        seed=seed,
+        min_precision=min_precision,
+        min_recall=min_recall,
+        max_train=max_train,
+        bootstrap_resamples=bootstrap_resamples,
+        fp_cost=fp_cost,
+        fn_cost=fn_cost,
+    )
     filtered = filter_rows(rows, language=language)
     deduped, dropped = dedupe(filtered)
     if len(deduped) < validation_n + test_n + 100:
@@ -90,7 +165,9 @@ def evaluate(
     parts = stratified_split(
         deduped, {"validation": validation_n, "test": test_n}, seed=seed
     )
-    train = parts["train"][:max_train] if max_train else parts["train"]
+    train = (
+        parts["train"][:max_train] if max_train is not None else parts["train"]
+    )
     validation, test = parts["validation"], parts["test"]
 
     centroid = TfidfCentroidDetector().fit(

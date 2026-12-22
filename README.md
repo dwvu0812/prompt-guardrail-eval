@@ -235,13 +235,15 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   similarity join, verified against brute force in the tests — no
   sampling. On this corpus: 2.0% of test rows, all same-label
   (2026-12-19 re-run, caveat section above).
-- **Tests:** 32 pytest cases covering metric math (including
+- **Tests:** 44 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
   reporting, rule precision on benign topic questions, split
   determinism/stratification, near-duplicate leakage (including a
-  brute-force equivalence check of the prefix filter), and the CLI
+  brute-force equivalence check of the prefix filter), protocol
+  parameter validation (an out-of-range precision/recall bar is a
+  usage error, exit 2 — never a gate pass), and the CLI
   gate. CI runs them on every
   push; no API key or dataset download needed.
 

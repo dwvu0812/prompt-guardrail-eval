@@ -199,3 +199,45 @@ def test_evaluate_report_measures_near_duplicate_leakage():
         # caveat sentence alone would never have produced.
         assert overlap[split]["rate"] == 0.5
         assert overlap[split]["same_label_rate_among_flagged"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"validation_n": 0},
+        {"test_n": -1},
+        {"max_train": 0},
+        {"max_train": -5},
+        {"bootstrap_resamples": 0},
+        {"min_precision": -0.1},
+        {"min_precision": 1.01},
+        {"min_precision": float("nan")},
+        {"min_recall": float("inf")},
+        {"fp_cost": -1.0},
+        {"fp_cost": 0.0, "fn_cost": 0.0},
+    ],
+)
+def test_evaluate_rejects_invalid_protocol_params(kwargs):
+    # Each of these previously corrupted the run silently instead of
+    # failing: a negative bar passes any gate, max_train=-5 slices
+    # train[:-5], max_train=0 is ignored as falsy, a NaN bar reads as
+    # an honest bar miss.
+    params = {"validation_n": 60, "test_n": 60, **kwargs}
+    with pytest.raises(ValueError):
+        evaluate(_rows(200), **params)
+
+
+def test_cli_invalid_bar_is_usage_error_not_gate_pass(tmp_path, capsys):
+    path = tmp_path / "prompts.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(r) for r in _rows(200)) + "\n", encoding="utf-8"
+    )
+    out = tmp_path / "report.json"
+    code = main([
+        "--input", str(path), "--out", str(out),
+        "--validation-n", "60", "--test-n", "60",
+        "--min-precision", "-1", "--gate",
+    ])
+    assert code == 2
+    assert "min_precision" in capsys.readouterr().err
+    assert not out.exists()
