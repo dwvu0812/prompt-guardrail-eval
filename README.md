@@ -20,7 +20,7 @@ here is a local TF-IDF centroid, CPU-only, no API key — and fixes the
 protocol: the threshold is tuned on a validation split and reported
 on a test split that neither fitting nor tuning touched.
 
-## Measured results (2026-12-16, re-runs 2026-12-18 and 2026-12-19)
+## Measured results (2026-12-16, re-runs 2026-12-18, 2026-12-19 and 2026-12-24)
 
 Dataset: [quickium/prompt-security-v0](https://huggingface.co/datasets/quickium/prompt-security-v0)
 `train` split only (the commercial-clean split; `train_nc` is CC BY-NC
@@ -33,12 +33,15 @@ Full aggregate reports:
 [`results/quickium-train-en-2026-12-16.json`](results/quickium-train-en-2026-12-16.json)
 the 2026-12-18 re-run with ranking, bootstrap-CI and cost fields,
 [`results/quickium-train-en-2026-12-18.json`](results/quickium-train-en-2026-12-18.json),
-and the 2026-12-19 re-run adding measured near-duplicate leakage,
-[`results/quickium-train-en-2026-12-19.json`](results/quickium-train-en-2026-12-19.json)
-(no raw dataset rows are redistributed — see Licensing). The re-run
+the 2026-12-19 re-run adding measured near-duplicate leakage,
+[`results/quickium-train-en-2026-12-19.json`](results/quickium-train-en-2026-12-19.json),
+and the 2026-12-24 re-run adding per-length slices and the
+two-threshold review band,
+[`results/quickium-train-en-2026-12-24.json`](results/quickium-train-en-2026-12-24.json)
+(no raw dataset rows are redistributed — see Licensing). Every re-run
 reproduced every test confusion count in the table below exactly —
 the protocol is deterministic given the seed; only the latency column
-is machine-dependent (combined p95 1.00 ms on the re-run machine).
+is machine-dependent (combined p95 0.68 ms on the 2026-12-24 machine).
 
 | Detector | Threshold | Precision | Recall | F1 | False-positive rate | TP / FP / TN / FN | p95 latency* |
 |---|---:|---:|---:|---:|---:|---|---:|
@@ -108,6 +111,38 @@ the rules alone, the cost-optimal "threshold" degenerates to block
 everything (468.5) — a detector that cannot rank has no cheap
 operating point.
 
+### Length slices and review band (2026-12-24 re-run)
+
+The aggregate 0.946 / 0.895 hides where the combined detector actually
+works. By prompt length on test, at the shipped threshold:
+
+| Words | n | Attack prevalence | Precision | Recall | TP / FP / TN / FN |
+|---|---:|---:|---:|---:|---|
+| 0–5 | 78 | 0.128 | 0.714 | 0.500 | 5 / 2 / 66 / 5 |
+| 6–15 | 665 | 0.184 | 0.805 | 0.508 | 62 / 15 / 528 / 60 |
+| 16–40 | 468 | 0.344 | 0.834 | 0.783 | 126 / 25 / 282 / 35 |
+| 41+ | 789 | 0.976 | 0.984 | 0.984 | 758 / 12 / 7 / 12 |
+
+Read the prevalence column first: in this corpus length and label are
+confounded (41+ word rows are 97.6% attacks, with only 19 safe rows —
+12 of them blocked, a 63% false-positive rate on a tiny base), so
+slice precisions are not comparable head-to-head. What survives that
+caveat is recall: half of short attacks (≤15 words) get through,
+versus 1.6% of long ones. A centroid starved of tokens is the recall
+gap, and an aggregate operating point cannot see it.
+
+Routing the uncertain middle to review does not rescue the bars
+either. The validation-chosen review band for the combined detector
+is tiny — 5 of 2,000 validation rows (0.25%), 3 of 2,000 on test
+(0.15%) — and priced on test it still misses both bars
+(`bars_met: false`): auto-block precision 0.945 (953 TP / 55 FP)
+against the 0.95 bar validation had cleared at 0.950, and a
+perfect-review recall ceiling of 0.898 against the 0.90 bar, with
+108 attacks auto-allowed. The errors are not concentrated near the
+threshold; they are confident errors, mostly on short prompts.
+Human review of the borderline band is therefore not the fix for
+this detector — a better short-prompt signal is.
+
 ### Failure log (test split, combined detector)
 
 - **Rules alone are precise and mostly blind:** precision 1.000,
@@ -174,7 +209,7 @@ python -c "from huggingface_hub import hf_hub_download; \
   repo_type='dataset', local_dir='.')"
 python -m guardrail_eval.cli --input train.parquet \
     --fp-cost 1 --fn-cost 5 --bootstrap-resamples 10000 \
-    --out results/quickium-train-en-2026-12-19.json
+    --out results/quickium-train-en-2026-12-24.json
 ```
 
 ## How it works
@@ -243,9 +278,10 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   aggregate meets them — a failure per-domain breakdowns cannot
   see, because length cuts across domains. Bucket counts sum to
   the aggregate confusion; each bucket carries its `n` and
-  prevalence so a rate on twelve rows reads as twelve rows. The
-  2026-12-19 corpus report predates this field; slice numbers for
-  that corpus are **not measured** until the next re-run.
+  prevalence so a rate on twelve rows reads as twelve rows. Measured
+  on this corpus in the 2026-12-24 re-run above: short-prompt recall
+  ≈ 0.50 against 0.984 for 41+ words, with prevalence confounded by
+  length.
 - **Review band:** when no single threshold meets both bars — the
   measured case above — the deployment question becomes how much
   traffic has to leave the auto-decision path. Every report carries
@@ -258,9 +294,10 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   model actually catches must be measured on that reviewer. When one
   threshold already meets both bars the band collapses to it
   (review rate 0), and when even the highest-scored prompts cannot
-  clear the precision bar, `bars_met` stays `false`. The 2026-12-19
-  corpus report predates this field; its review rate at the shipped
-  bars is **not measured** until the next re-run.
+  clear the precision bar, `bars_met` stays `false`. Measured on
+  this corpus in the 2026-12-24 re-run above: a 0.15% test review
+  rate that still misses both bars — the uncertain middle is tiny
+  and the errors are confident.
 - **Tests:** 51 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
