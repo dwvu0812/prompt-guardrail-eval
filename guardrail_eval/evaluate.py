@@ -37,6 +37,7 @@ from .metrics import (
     confusion_at,
     cost_per_1000,
     latency_summary,
+    length_bucket_metrics,
     ranking_metrics,
     sweep_thresholds,
 )
@@ -249,6 +250,13 @@ def evaluate(
             "validation_ranking": ranking_metrics(val_scores, val_labels),
             "test_ranking": ranking_metrics(test_scores, test_labels),
             "test_per_domain": _per_domain(test, test_scores, threshold),
+            # Length slice at the same shipped threshold: short
+            # prompts starve a centroid of tokens, long ones dilute
+            # the signal — either can fail while the aggregate
+            # passes, and per-domain cannot see it.
+            "test_per_length_bucket": length_bucket_metrics(
+                [r["text"] for r in test], test_scores, test_labels, threshold
+            ),
             "test_latency": latency_summary(latencies),
             "validation_sweep": sweep_thresholds(val_scores, val_labels, steps=21),
             "cost_analysis": {

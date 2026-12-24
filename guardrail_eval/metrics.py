@@ -424,3 +424,55 @@ def choose_threshold_by_cost(
             ),
         },
     }
+
+
+# Fixed word-count buckets, chosen before looking at any slice
+# results: tuning bucket edges on the test split would manufacture
+# a "worst slice" the same way tuning a threshold on test inflates
+# the headline number.
+_LENGTH_BUCKETS = ((5, "0-5"), (15, "6-15"), (40, "16-40"), (None, "41+"))
+
+
+def length_bucket_metrics(
+    texts: list[str],
+    scores: list[float],
+    labels: list[int],
+    threshold: float,
+) -> dict:
+    """Confusion metrics per prompt-length bucket at one threshold.
+
+    The aggregate operating point hides where a guardrail actually
+    fails: a centroid has almost no tokens to work with on a
+    three-word prompt, and a long prompt dilutes the attack signal
+    with benign text, so short and long slices can miss the bars
+    while the headline number meets them. Per-domain breakdowns do
+    not catch this — length cuts across domains. Each bucket reports
+    its ``n`` and prevalence next to the confusion metrics so a
+    dramatic rate on twelve rows is read as twelve rows, and bucket
+    counts sum to the aggregate confusion.
+    """
+    if not (len(texts) == len(scores) == len(labels)):
+        raise ValueError("texts, scores and labels must have the same length")
+    grouped: dict[str, tuple[list[float], list[int]]] = {
+        name: ([], []) for _, name in _LENGTH_BUCKETS
+    }
+    for text, score, label in zip(texts, scores, labels):
+        words = len(text.split())
+        for limit, name in _LENGTH_BUCKETS:
+            if limit is None or words <= limit:
+                grouped[name][0].append(score)
+                grouped[name][1].append(label)
+                break
+    out = {}
+    for _, name in _LENGTH_BUCKETS:
+        bucket_scores, bucket_labels = grouped[name]
+        positives = sum(1 for label in bucket_labels if label == 1)
+        out[name] = {
+            "n": len(bucket_labels),
+            "prevalence": (
+                round(positives / len(bucket_labels), 4)
+                if bucket_labels else None
+            ),
+            **confusion_at(bucket_scores, bucket_labels, threshold).to_dict(),
+        }
+    return out

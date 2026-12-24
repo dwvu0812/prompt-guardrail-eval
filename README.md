@@ -235,7 +235,18 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   similarity join, verified against brute force in the tests — no
   sampling. On this corpus: 2.0% of test rows, all same-label
   (2026-12-19 re-run, caveat section above).
-- **Tests:** 44 pytest cases covering metric math (including
+- **Length slices:** every report also breaks the test operating
+  point down by prompt length (`test_per_length_bucket`: 0–5, 6–15,
+  16–40, 41+ words, edges fixed before looking at results). Short
+  prompts starve a centroid of tokens and long ones dilute the
+  attack signal, so either slice can miss the bars while the
+  aggregate meets them — a failure per-domain breakdowns cannot
+  see, because length cuts across domains. Bucket counts sum to
+  the aggregate confusion; each bucket carries its `n` and
+  prevalence so a rate on twelve rows reads as twelve rows. The
+  2026-12-19 corpus report predates this field; slice numbers for
+  that corpus are **not measured** until the next re-run.
+- **Tests:** 47 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
