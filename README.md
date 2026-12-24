@@ -246,11 +246,27 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   prevalence so a rate on twelve rows reads as twelve rows. The
   2026-12-19 corpus report predates this field; slice numbers for
   that corpus are **not measured** until the next re-run.
-- **Tests:** 47 pytest cases covering metric math (including
+- **Review band:** when no single threshold meets both bars — the
+  measured case above — the deployment question becomes how much
+  traffic has to leave the auto-decision path. Every report carries
+  `review_band`: a `(low, high)` pair chosen on validation with the
+  smallest review rate subject to auto-block precision ≥ the
+  precision bar and at most `1 − recall bar` of attacks auto-allowed,
+  then priced on test (review rate, auto-block precision,
+  auto-allow attack rate). The reported recall is a ceiling assuming
+  review catches every attack in the band; what a human or stronger
+  model actually catches must be measured on that reviewer. When one
+  threshold already meets both bars the band collapses to it
+  (review rate 0), and when even the highest-scored prompts cannot
+  clear the precision bar, `bars_met` stays `false`. The 2026-12-19
+  corpus report predates this field; its review rate at the shipped
+  bars is **not measured** until the next re-run.
+- **Tests:** 51 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
-  reporting, rule precision on benign topic questions, split
+  reporting, review-band choice (including the collapse and
+  unmeetable-bar cases), rule precision on benign topic questions, split
   determinism/stratification, near-duplicate leakage (including a
   brute-force equivalence check of the prefix filter), protocol
   parameter validation (an out-of-range precision/recall bar is a

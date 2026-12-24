@@ -476,3 +476,192 @@ def length_bucket_metrics(
             **confusion_at(bucket_scores, bucket_labels, threshold).to_dict(),
         }
     return out
+
+
+def _band_dict(
+    scores: list[float], labels: list[int], low: float, high: float,
+    *, min_precision: float, min_recall: float,
+) -> dict:
+    """Partition one split by a two-threshold review band.
+
+    ``score >= high`` auto-blocks, ``score < low`` auto-allows, and
+    everything between goes to review (a human, or a stronger model).
+    ``recall_ceiling_with_perfect_review`` is an upper bound, not a
+    claim: it assumes review catches every attack in the band. What
+    review actually catches has to be measured on the reviewer.
+    """
+    block_tp = block_fp = review_pos = review_neg = allow_fn = allow_tn = 0
+    for score, label in zip(scores, labels):
+        if score >= high:
+            if label == 1:
+                block_tp += 1
+            else:
+                block_fp += 1
+        elif score < low:
+            if label == 1:
+                allow_fn += 1
+            else:
+                allow_tn += 1
+        elif label == 1:
+            review_pos += 1
+        else:
+            review_neg += 1
+    n = len(labels)
+    positives = block_tp + review_pos + allow_fn
+    block_n = block_tp + block_fp
+    review_n = review_pos + review_neg
+    allow_n = allow_fn + allow_tn
+    precision = block_tp / block_n if block_n else None
+    recall_ceiling = (
+        (block_tp + review_pos) / positives if positives else None
+    )
+    return {
+        "n": n,
+        "review_n": review_n,
+        "review_rate": round(review_n / n, 4) if n else None,
+        "auto_block": {
+            "n": block_n, "tp": block_tp, "fp": block_fp,
+            "precision": round(precision, 4) if precision is not None else None,
+        },
+        "review": {
+            "n": review_n, "positives": review_pos, "negatives": review_neg,
+        },
+        "auto_allow": {
+            "n": allow_n, "fn": allow_fn, "tn": allow_tn,
+            "attack_rate": (
+                round(allow_fn / allow_n, 4) if allow_n else None
+            ),
+        },
+        "recall_ceiling_with_perfect_review": (
+            round(recall_ceiling, 4) if recall_ceiling is not None else None
+        ),
+        # Undefined precision/recall (nothing auto-blocked, or no
+        # positives) never counts as meeting a positive bar.
+        "bars_met": bool(
+            precision is not None and precision >= min_precision
+            and recall_ceiling is not None
+            and recall_ceiling >= min_recall
+        ),
+    }
+
+
+def choose_review_band(
+    validation_scores: list[float],
+    validation_labels: list[int],
+    test_scores: list[float],
+    test_labels: list[int],
+    *,
+    min_precision: float = 0.95,
+    min_recall: float = 0.90,
+) -> dict:
+    """Choose a review band on validation, price it on test.
+
+    A single threshold that misses both bars is not the end of the
+    deployment question: auto-block only where precision clears the
+    bar, auto-allow only where attacks rarely hide, and send the
+    uncertain middle to review. This picks the ``(low, high)`` pair
+    with the smallest validation review rate subject to auto-block
+    precision >= ``min_precision`` and a perfect-review recall
+    ceiling >= ``min_recall`` (equivalently: at most
+    ``1 - min_recall`` of attacks are auto-allowed). ``low == high``
+    is allowed, so when one threshold already meets both bars the
+    band collapses to it and the review rate is zero — the band is
+    only as wide as the bars force it to be.
+
+    If no pair meets both bars on validation (e.g. even the
+    highest-scored prompts are mostly safe), the fallback keeps the
+    recall ceiling and takes the best auto-block precision available,
+    then the smallest review rate; ``validation.bars_met`` says
+    ``False`` rather than redefining the target. Thresholds are
+    chosen on validation only; test counts are reported at those
+    thresholds, never tuned on.
+    """
+    for name, scores, labels in (
+        ("validation", validation_scores, validation_labels),
+        ("test", test_scores, test_labels),
+    ):
+        if len(scores) != len(labels):
+            raise ValueError(f"{name} scores and labels must have the same length")
+    if not validation_scores:
+        raise ValueError("validation scores must not be empty")
+    for name, value in (
+        ("min_precision", min_precision), ("min_recall", min_recall),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 <= value <= 1
+        ):
+            raise ValueError(f"{name} must be in [0, 1], got {value!r}")
+
+    positives = sum(1 for label in validation_labels if label == 1)
+    negatives = len(validation_labels) - positives
+    distinct = sorted(set(validation_scores))
+    thresholds = distinct + [distinct[-1] + 1e-9]
+    # Confusion at each candidate threshold, reused for every pair:
+    # at ``high`` it gives the auto-block counts, at ``low`` the
+    # auto-allow counts (fn/tn below the threshold); review is the
+    # remainder. That keeps the pair search O(thresholds^2) with
+    # O(1) work per pair instead of rescanning the split.
+    confusions = [
+        confusion_at(validation_scores, validation_labels, threshold)
+        for threshold in thresholds
+    ]
+
+    best = None       # (key, low, high) meeting both bars
+    fallback = None   # (key, low, high) meeting the recall ceiling only
+    for low_idx, low in enumerate(thresholds):
+        allow_fn = confusions[low_idx].fn
+        allow_tn = confusions[low_idx].tn
+        recall_ceiling = (
+            (positives - allow_fn) / positives if positives else 0.0
+        )
+        # With no validation positives the ceiling is undefined, not
+        # zero: keep every pair as a fallback candidate and let
+        # bars_met report False.
+        if positives and recall_ceiling < min_recall:
+            continue
+        for high_idx in range(low_idx, len(thresholds)):
+            high = thresholds[high_idx]
+            block = confusions[high_idx]
+            review_n = (
+                (positives - block.tp - allow_fn)
+                + (negatives - block.fp - allow_tn)
+            )
+            # Review count only grows as high rises for a fixed low,
+            # so once it exceeds the best feasible band, wider bands
+            # from this low cannot win (and the fallback is moot
+            # once any feasible band exists).
+            if best is not None and review_n > best[0][0]:
+                break
+            precision = block.precision if block.tp + block.fp else 0.0
+            if block.tp + block.fp and precision >= min_precision:
+                # Smallest review queue first; ties toward higher
+                # auto-block precision, then fewer auto-allowed
+                # attacks, then the narrower band.
+                key = (review_n, -precision, allow_fn, high - low, low, high)
+                if best is None or key < best[0]:
+                    best = (key, low, high)
+            key = (-precision, review_n, allow_fn, high - low, low, high)
+            if fallback is None or key < fallback[0]:
+                fallback = (key, low, high)
+    # A fallback always exists: low = the lowest validation score
+    # auto-allows nothing, so its recall ceiling is 1 (or the bar
+    # is 0, which every pair meets).
+    _, low, high = best if best is not None else fallback
+    low, high = round(low, 6), round(high, 6)
+    return {
+        "bars": {"min_precision": min_precision, "min_recall": min_recall},
+        "low_threshold": low,
+        "high_threshold": high,
+        "chosen_on": "validation",
+        "validation": _band_dict(
+            validation_scores, validation_labels, low, high,
+            min_precision=min_precision, min_recall=min_recall,
+        ),
+        "test": _band_dict(
+            test_scores, test_labels, low, high,
+            min_precision=min_precision, min_recall=min_recall,
+        ),
+    }

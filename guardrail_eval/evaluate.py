@@ -32,6 +32,7 @@ from .data import (
 from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
 from .metrics import (
     bootstrap_ci,
+    choose_review_band,
     choose_threshold,
     choose_threshold_by_cost,
     confusion_at,
@@ -256,6 +257,16 @@ def evaluate(
             # passes, and per-domain cannot see it.
             "test_per_length_bucket": length_bucket_metrics(
                 [r["text"] for r in test], test_scores, test_labels, threshold
+            ),
+            # Two-threshold review band, chosen on validation under
+            # the same bars and priced on test: when one threshold
+            # cannot meet both bars, how much traffic has to go to
+            # review (human or stronger model) so the auto-decisions
+            # can? Collapses to review_rate 0 when one threshold
+            # already meets both.
+            "review_band": choose_review_band(
+                val_scores, val_labels, test_scores, test_labels,
+                min_precision=min_precision, min_recall=min_recall,
             ),
             "test_latency": latency_summary(latencies),
             "validation_sweep": sweep_thresholds(val_scores, val_labels, steps=21),

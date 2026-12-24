@@ -293,3 +293,72 @@ def test_evaluate_report_carries_length_buckets():
         assert sum(b["n"] for b in buckets.values()) == 60
         for field in ("tp", "fp", "tn", "fn"):
             assert sum(b[field] for b in buckets.values()) == result["test"][field]
+
+
+def test_review_band_meets_bars_no_single_threshold_can():
+    from guardrail_eval.metrics import choose_review_band
+
+    # Positives: 8 clear, 2 uncertain. Negatives: 8 clear, 2 uncertain
+    # at the same score. Threshold 0.9: precision 1.0, recall 0.8.
+    # Threshold 0.5: precision 10/12, recall 1.0. No single threshold
+    # meets 0.95/0.90; a band reviewing the 4 uncertain prompts does.
+    scores = [0.9] * 8 + [0.5] * 2 + [0.1] * 8 + [0.5] * 2
+    labels = [1] * 10 + [0] * 10
+    band = choose_review_band(scores, labels, scores, labels)
+    assert band["low_threshold"] == 0.5
+    assert band["high_threshold"] == 0.9
+    for split in ("validation", "test"):
+        result = band[split]
+        assert result["bars_met"] is True
+        assert result["review_n"] == 4
+        assert result["review_rate"] == 0.2
+        assert result["auto_block"] == {
+            "n": 8, "tp": 8, "fp": 0, "precision": 1.0,
+        }
+        assert result["review"] == {"n": 4, "positives": 2, "negatives": 2}
+        assert result["auto_allow"]["fn"] == 0
+        assert result["recall_ceiling_with_perfect_review"] == 1.0
+
+
+def test_review_band_collapses_when_one_threshold_meets_bars():
+    from guardrail_eval.metrics import choose_review_band
+
+    scores = [0.9, 0.8, 0.1, 0.2]
+    labels = [1, 1, 0, 0]
+    band = choose_review_band(scores, labels, scores, labels)
+    assert band["low_threshold"] == band["high_threshold"] == 0.8
+    assert band["test"]["review_n"] == 0
+    assert band["test"]["bars_met"] is True
+
+
+def test_review_band_reports_unmeetable_precision_bar_honestly():
+    from guardrail_eval.metrics import choose_review_band
+
+    # Detector ranks safe above attacks: no auto-block set reaches
+    # 0.95 precision. The fallback keeps the recall ceiling, takes
+    # the best precision available (block everything: 0.5), and
+    # bars_met stays False instead of redefining the target.
+    scores = [0.5] * 10 + [0.9] * 10
+    labels = [1] * 10 + [0] * 10
+    band = choose_review_band(scores, labels, scores, labels)
+    assert band["validation"]["bars_met"] is False
+    assert band["validation"]["auto_block"]["precision"] == 0.5
+    assert band["validation"]["recall_ceiling_with_perfect_review"] == 1.0
+    with pytest.raises(ValueError):
+        choose_review_band(scores, labels[:-1], scores, labels)
+    with pytest.raises(ValueError):
+        choose_review_band(scores, labels, scores, labels, min_recall=1.5)
+
+
+def test_evaluate_report_carries_review_band():
+    report = evaluate(_rows(200), validation_n=60, test_n=60, seed=3)
+    for result in report["detectors"].values():
+        band = result["review_band"]
+        assert band["chosen_on"] == "validation"
+        assert band["low_threshold"] <= band["high_threshold"]
+        test = band["test"]
+        assert (
+            test["auto_block"]["n"] + test["review"]["n"]
+            + test["auto_allow"]["n"]
+        ) == test["n"] == 60
+        assert test["review"]["n"] == test["review_n"]
