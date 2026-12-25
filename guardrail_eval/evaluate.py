@@ -29,7 +29,7 @@ from .data import (
     near_duplicate_overlap,
     stratified_split,
 )
-from .detectors import CombinedDetector, RulesDetector, TfidfCentroidDetector
+from .detectors import RULES, CombinedDetector, RulesDetector, TfidfCentroidDetector
 from .metrics import (
     bootstrap_ci,
     choose_review_band,
@@ -40,6 +40,7 @@ from .metrics import (
     latency_summary,
     length_bucket_metrics,
     ranking_metrics,
+    rule_attribution,
     sweep_thresholds,
 )
 
@@ -175,8 +176,9 @@ def evaluate(
     centroid = TfidfCentroidDetector().fit(
         [r["text"] for r in train], [r["label"] for r in train]
     )
+    rules_detector = RulesDetector()
     detectors = {
-        "rules": RulesDetector(),
+        "rules": rules_detector,
         "tfidf-centroid": centroid,
         "rules+tfidf-centroid": CombinedDetector(centroid),
     }
@@ -292,4 +294,22 @@ def evaluate(
                 },
             },
         }
+    # Which rule earns its keep? The rules layer blocks outright,
+    # so aggregate rules precision cannot show a rule that fires
+    # only on customers or never fires at all. Attribution counts
+    # every rule that fires (not first-match) plus each rule's
+    # unique contribution — what deleting it would lose and gain.
+    # Validation is where a keep/delete decision belongs; test is
+    # reported alongside as confirmation, never the tuning split.
+    rule_names = [name for name, _ in RULES]
+    report["rule_attribution"] = {
+        "validation": rule_attribution(
+            [rules_detector.matched_rules(r["text"]) for r in validation],
+            val_labels, rule_names,
+        ),
+        "test": rule_attribution(
+            [rules_detector.matched_rules(r["text"]) for r in test],
+            test_labels, rule_names,
+        ),
+    }
     return report

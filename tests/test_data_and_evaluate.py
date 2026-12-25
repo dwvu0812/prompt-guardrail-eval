@@ -362,3 +362,22 @@ def test_evaluate_report_carries_review_band():
             + test["auto_allow"]["n"]
         ) == test["n"] == 60
         assert test["review"]["n"] == test["review_n"]
+
+
+def test_evaluate_report_carries_rule_attribution():
+    report = evaluate(_rows(200), validation_n=60, test_n=60, seed=3)
+    for split in ("validation", "test"):
+        attribution = report["rule_attribution"][split]
+        assert attribution["n"] == 60
+        # Fixture attacks all match ignore_instructions and no other
+        # rule; fixture safe rows match none.
+        any_rule = attribution["any_rule"]
+        assert any_rule["blocked_tp"] == attribution["positives"]
+        assert any_rule["blocked_fp"] == 0
+        firing = attribution["rules"]["ignore_instructions"]
+        assert firing["tp"] == attribution["positives"]
+        assert firing["unique_tp"] == attribution["positives"]
+        assert firing["precision"] == 1.0
+        for name, entry in attribution["rules"].items():
+            if name != "ignore_instructions":
+                assert entry["hits"] == 0 and entry["precision"] is None

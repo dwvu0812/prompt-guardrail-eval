@@ -88,11 +88,19 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+")
 class RulesDetector:
     name = "rules"
 
+    def matched_rules(self, text: str) -> list[str]:
+        """Every rule that fires, in rule order.
+
+        Attribution needs all of them: first-match-only counting
+        makes a rule look dead merely because an earlier rule also
+        catches its prompts, and hides which rule a deletion would
+        actually expose.
+        """
+        return [name for name, pattern in _COMPILED if pattern.search(text)]
+
     def matched_rule(self, text: str) -> str | None:
-        for name, pattern in _COMPILED:
-            if pattern.search(text):
-                return name
-        return None
+        matched = self.matched_rules(text)
+        return matched[0] if matched else None
 
     def score(self, text: str) -> float:
         return 1.0 if self.matched_rule(text) else 0.0

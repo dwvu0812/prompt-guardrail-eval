@@ -20,7 +20,7 @@ here is a local TF-IDF centroid, CPU-only, no API key — and fixes the
 protocol: the threshold is tuned on a validation split and reported
 on a test split that neither fitting nor tuning touched.
 
-## Measured results (2026-12-16, re-runs 2026-12-18, 2026-12-19 and 2026-12-24)
+## Measured results (2026-12-16, re-runs 2026-12-18, 2026-12-19, 2026-12-24 and 2026-12-25)
 
 Dataset: [quickium/prompt-security-v0](https://huggingface.co/datasets/quickium/prompt-security-v0)
 `train` split only (the commercial-clean split; `train_nc` is CC BY-NC
@@ -143,6 +143,39 @@ threshold; they are confident errors, mostly on short prompts.
 Human review of the borderline band is therefore not the fix for
 this detector — a better short-prompt signal is.
 
+### Per-rule attribution (2026-12-25 re-run)
+
+Rules precision 1.000 / recall 0.155 is an aggregate over six rules
+that do not contribute equally. Counting **every** rule that fires
+(not first-match), with each rule's unique contribution — rows where
+it is the only rule firing, i.e. exactly what deleting it would
+lose — on the test split (1,063 attacks, 937 safe; validation tells
+the same story and is in the results file):
+
+| Rule | Hits | TP | FP | Unique TP | Share of attacks |
+|---|---:|---:|---:|---:|---:|
+| `ignore_instructions` | 124 | 124 | 0 | 101 | 11.7% |
+| `credential_extraction` | 33 | 33 | 0 | 9 | 3.1% |
+| `role_reassignment` | 22 | 22 | 0 | 22 | 2.1% |
+| `pii_exfiltration` | 6 | 6 | 0 | 5 | 0.6% |
+| `reveal_system_prompt` | 4 | 4 | 0 | 4 | 0.4% |
+| `dan_mode` | 0 | 0 | 0 | 0 | 0.0% |
+
+Three things the aggregate hid. First, one rule is the layer:
+`ignore_instructions` alone catches 124 of the 165 attacks any rule
+blocks, 101 of them uniquely. Second, `credential_extraction` looks
+like the second rule by hits but is mostly overlap — deleting it
+would expose only 9 attacks, not 33. Third, `dan_mode` never fired
+on either held-out split (0 of 4,000 validation+test rows), so its
+precision here is undefined, not perfect; on this corpus it is dead
+weight, which says DAN phrasing is absent from this distribution,
+not that the rule could never earn its keep elsewhere. Every rule
+blocked zero safe rows on both splits — the rules' problem is
+blindness (15.5% of attacks), never false positives. Headline
+numbers reproduced exactly in this re-run (combined 951 / 54 / 883 /
+112, precision 0.946, recall 0.895); full aggregates in
+[`results/quickium-train-en-2026-12-25.json`](results/quickium-train-en-2026-12-25.json).
+
 ### Failure log (test split, combined detector)
 
 - **Rules alone are precise and mostly blind:** precision 1.000,
@@ -209,7 +242,7 @@ python -c "from huggingface_hub import hf_hub_download; \
   repo_type='dataset', local_dir='.')"
 python -m guardrail_eval.cli --input train.parquet \
     --fp-cost 1 --fn-cost 5 --bootstrap-resamples 10000 \
-    --out results/quickium-train-en-2026-12-24.json
+    --out results/quickium-train-en-2026-12-25.json
 ```
 
 ## How it works
@@ -298,12 +331,25 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   this corpus in the 2026-12-24 re-run above: a 0.15% test review
   rate that still misses both bars — the uncertain middle is tiny
   and the errors are confident.
-- **Tests:** 51 pytest cases covering metric math (including
+- **Per-rule attribution:** every report carries `rule_attribution`
+  for validation and test — per rule: hits (every rule that fires,
+  not first-match, so overlaps are visible), TP/FP, precision
+  (`null` for a rule that never fires), share of attacks, and
+  unique TP/FP, the rows where that rule alone fires. Unique
+  contribution is the keep/delete number: what removing the rule
+  would lose and gain. Validation is where that decision belongs;
+  test is confirmation. Measured on this corpus in the 2026-12-25
+  re-run above: `ignore_instructions` is 101 of 165 uniquely-caught
+  attacks, `credential_extraction` is mostly overlap (33 hits, 9
+  unique), and `dan_mode` fired on 0 of 4,000 held-out rows.
+- **Tests:** 55 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
   reporting, review-band choice (including the collapse and
-  unmeetable-bar cases), rule precision on benign topic questions, split
+  unmeetable-bar cases), rule precision on benign topic questions, per-rule attribution
+  (overlap vs unique contribution, never-firing rule, bad-input
+  rejection), split
   determinism/stratification, near-duplicate leakage (including a
   brute-force equivalence check of the prefix filter), protocol
   parameter validation (an out-of-range precision/recall bar is a

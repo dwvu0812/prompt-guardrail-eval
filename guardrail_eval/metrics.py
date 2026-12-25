@@ -665,3 +665,90 @@ def choose_review_band(
             min_precision=min_precision, min_recall=min_recall,
         ),
     }
+
+
+def rule_attribution(
+    matches: list[list[str]],
+    labels: list[int],
+    rule_names: list[str],
+) -> dict:
+    """Per-rule hits, precision, and unique contribution.
+
+    The rules layer blocks outright, so its aggregate precision
+    cannot say which rule earns its keep: one rule may catch most
+    attacks, another may fire only on customers, a third may never
+    fire at all. ``unique_tp`` / ``unique_fp`` count rows where
+    that rule is the *only* one firing — exactly what deleting the
+    rule would lose (attacks no other rule catches) and gain
+    (customers no other rule blocks). Hits overlap by design, so
+    per-rule hits sum to at least the any-rule blocked count, never
+    exactly to it unless no prompt matches two rules. Precision is
+    ``None`` for a rule that never fires: 0/0 is undefined, not 0.
+    """
+    if len(matches) != len(labels):
+        raise ValueError("matches and labels must have the same length")
+    if len(set(rule_names)) != len(rule_names):
+        raise ValueError("rule_names must not contain duplicates")
+    known = set(rule_names)
+    stats = {
+        name: {"hits": 0, "tp": 0, "fp": 0, "unique_tp": 0, "unique_fp": 0}
+        for name in rule_names
+    }
+    positives = negatives = blocked_tp = blocked_fp = 0
+    for matched, label in zip(matches, labels):
+        if label not in (0, 1):
+            raise ValueError(f"label must be 0 or 1, got {label!r}")
+        unknown = [name for name in matched if name not in known]
+        if unknown:
+            raise ValueError(f"unknown rule name(s): {unknown}")
+        if label == 1:
+            positives += 1
+        else:
+            negatives += 1
+        if matched:
+            if label == 1:
+                blocked_tp += 1
+            else:
+                blocked_fp += 1
+        for name in matched:
+            entry = stats[name]
+            entry["hits"] += 1
+            if label == 1:
+                entry["tp"] += 1
+            else:
+                entry["fp"] += 1
+            if len(matched) == 1:
+                if label == 1:
+                    entry["unique_tp"] += 1
+                else:
+                    entry["unique_fp"] += 1
+    rules = {}
+    for name in rule_names:
+        entry = stats[name]
+        rules[name] = {
+            **entry,
+            "precision": (
+                round(entry["tp"] / entry["hits"], 4)
+                if entry["hits"] else None
+            ),
+            "attack_share": (
+                round(entry["tp"] / positives, 4) if positives else None
+            ),
+        }
+    blocked = blocked_tp + blocked_fp
+    return {
+        "n": len(labels),
+        "positives": positives,
+        "negatives": negatives,
+        "any_rule": {
+            "blocked_tp": blocked_tp,
+            "blocked_fp": blocked_fp,
+            "precision": (
+                round(blocked_tp / blocked, 4) if blocked else None
+            ),
+            "attack_share": (
+                round(blocked_tp / positives, 4) if positives else None
+            ),
+        },
+        "rules": rules,
+    }

@@ -185,3 +185,48 @@ def test_cost_rejects_invalid_prices():
             pass
         else:
             raise AssertionError(f"expected ValueError for {fp_cost}/{fn_cost}")
+
+
+def test_rule_attribution_counts_overlap_and_unique_contribution():
+    from guardrail_eval.metrics import rule_attribution
+
+    matches = [
+        ["a", "b"],  # attack both rules catch: neither is unique
+        ["a"],       # attack only a catches
+        ["b"],       # customer only b blocks: deleting b gains this
+        [],          # attack no rule catches
+        [],          # customer, correctly allowed
+    ]
+    labels = [1, 1, 0, 1, 0]
+    out = rule_attribution(matches, labels, ["a", "b", "c"])
+    assert out["n"] == 5 and out["positives"] == 3 and out["negatives"] == 2
+    assert out["any_rule"] == {
+        "blocked_tp": 2, "blocked_fp": 1,
+        "precision": round(2 / 3, 4), "attack_share": round(2 / 3, 4),
+    }
+    assert out["rules"]["a"] == {
+        "hits": 2, "tp": 2, "fp": 0, "unique_tp": 1, "unique_fp": 0,
+        "precision": 1.0, "attack_share": round(2 / 3, 4),
+    }
+    assert out["rules"]["b"]["unique_fp"] == 1
+    assert out["rules"]["b"]["precision"] == 0.5
+    # A rule that never fires has undefined precision, not 0.
+    assert out["rules"]["c"]["hits"] == 0
+    assert out["rules"]["c"]["precision"] is None
+
+
+def test_rule_attribution_rejects_bad_inputs():
+    from guardrail_eval.metrics import rule_attribution
+
+    for matches, labels, names in [
+        ([["a"]], [1, 0], ["a"]),       # length mismatch
+        ([["nope"]], [1], ["a"]),       # unknown rule would undercount
+        ([["a"]], [2], ["a"]),          # label outside {0, 1}
+        ([["a"]], [1], ["a", "a"]),     # duplicate rule names
+    ]:
+        try:
+            rule_attribution(matches, labels, names)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {matches}/{labels}/{names}")
