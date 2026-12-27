@@ -230,3 +230,69 @@ def test_rule_attribution_rejects_bad_inputs():
             pass
         else:
             raise AssertionError(f"expected ValueError for {matches}/{labels}/{names}")
+
+
+def test_prevalence_sensitivity_reprices_precision_for_deployment():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    # The 2026-12-25 combined-detector test confusion: precision
+    # 0.946 at the corpus prevalence of 0.5315 attacks.
+    out = prevalence_sensitivity(Confusion(tp=951, fp=54, tn=883, fn=112))
+    assert out["observed_prevalence"] == 0.5315
+    assert out["true_positive_rate"] == round(951 / 1063, 4)
+    assert out["false_positive_rate"] == round(54 / 937, 4)
+    rows = {row["prevalence"]: row for row in out["rows"]}
+    # Same detector, 1% attacks: most alerts are customers.
+    assert rows[0.01]["precision"] == 0.1355
+    assert rows[0.01]["alerts_per_1000"] == 66.0008
+    assert rows[0.01]["false_alerts_per_true_alert"] == 6.3774
+    assert rows[0.001]["precision"] == 0.0153
+    # Precision falls monotonically as attacks get rarer; missed
+    # attacks per 1,000 fall with prevalence, alerts do not vanish
+    # because the false-positive floor stays.
+    precisions = [row["precision"] for row in out["rows"]]
+    assert precisions == sorted(precisions, reverse=True)
+    assert rows[0.001]["alerts_per_1000"] > 50
+
+
+def test_prevalence_sensitivity_at_observed_prevalence_matches_confusion():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    confusion = Confusion(tp=80, fp=20, tn=180, fn=20)
+    out = prevalence_sensitivity(confusion, prevalences=(0.3333,))
+    # Repricing at (approximately) the observed prevalence must
+    # reproduce the observed precision, not a new number.
+    assert abs(out["rows"][0]["precision"] - confusion.precision) < 0.001
+
+
+def test_prevalence_sensitivity_undefined_rates_are_null_not_zero():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    # No safe rows: FPR is undefined, so every repriced row is null.
+    out = prevalence_sensitivity(Confusion(tp=5, fp=0, tn=0, fn=5))
+    assert out["false_positive_rate"] is None
+    assert all(row["precision"] is None for row in out["rows"])
+    # Detector that never alerts: precision is 0/0, alerts are 0.
+    quiet = prevalence_sensitivity(Confusion(tp=0, fp=0, tn=90, fn=10))
+    assert quiet["rows"][0]["precision"] is None
+    assert quiet["rows"][0]["alerts_per_1000"] == 0.0
+    assert quiet["rows"][0]["false_alerts_per_true_alert"] is None
+
+
+def test_prevalence_sensitivity_rejects_bad_inputs():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    good = Confusion(tp=1, fp=1, tn=1, fn=1)
+    for prevalences in [(), (0.0,), (1.0,), (0.01, 0.01), (float("nan"),), (True,)]:
+        try:
+            prevalence_sensitivity(good, prevalences=prevalences)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {prevalences}")
+    try:
+        prevalence_sensitivity(Confusion(tp=-1, fp=0, tn=1, fn=1))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for negative count")

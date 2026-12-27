@@ -426,6 +426,92 @@ def choose_threshold_by_cost(
     }
 
 
+# Attack prevalences a deployment might actually see, fixed up front:
+# a labeled corpus is roughly half attacks, production traffic is not.
+_DEFAULT_PREVALENCES = (0.5, 0.1, 0.05, 0.01, 0.001)
+
+
+def prevalence_sensitivity(
+    confusion: Confusion,
+    prevalences: tuple[float, ...] = _DEFAULT_PREVALENCES,
+) -> dict:
+    """What the shipped operating point means at deployment prevalence.
+
+    Precision is not a property of the detector alone — it mixes the
+    detector's true/false positive rates with how often attacks
+    actually arrive. A corpus that is half attacks flatters it: the
+    same TPR/FPR at 1% attack prevalence can mean most alerts are
+    customers. Recall and FPR travel across prevalences (assuming the
+    score distributions do); precision, alert volume and the
+    false-to-true alert ratio must be recomputed per prevalence:
+
+        precision(p) = TPR*p / (TPR*p + FPR*(1-p))
+
+    Rows also carry alerts and missed attacks per 1,000 prompts, the
+    units an on-call rota feels. Undefined rates (a split with no
+    attacks or no safe rows) report ``null``, never an invented 0.
+    """
+    for name in ("tp", "fp", "tn", "fn"):
+        value = getattr(confusion, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"confusion.{name} must be a non-negative int")
+    if not prevalences:
+        raise ValueError("prevalences must not be empty")
+    seen = set()
+    for prevalence in prevalences:
+        if (
+            isinstance(prevalence, bool)
+            or not isinstance(prevalence, (int, float))
+            or not math.isfinite(prevalence)
+            or not 0 < prevalence < 1
+        ):
+            raise ValueError("each prevalence must be a finite number in (0, 1)")
+        if prevalence in seen:
+            raise ValueError("prevalences must not contain duplicates")
+        seen.add(prevalence)
+
+    positives = confusion.tp + confusion.fn
+    negatives = confusion.fp + confusion.tn
+    total = positives + negatives
+    tpr = confusion.tp / positives if positives else None
+    fpr = confusion.fp / negatives if negatives else None
+
+    rows = []
+    for prevalence in prevalences:
+        if tpr is None or fpr is None:
+            rows.append({
+                "prevalence": prevalence,
+                "precision": None,
+                "alerts_per_1000": None,
+                "false_alerts_per_true_alert": None,
+                "missed_attacks_per_1000": None,
+            })
+            continue
+        true_alerts = tpr * prevalence
+        false_alerts = fpr * (1 - prevalence)
+        rows.append({
+            "prevalence": prevalence,
+            # No alerts at all (TPR = FPR = 0): precision is 0/0.
+            "precision": (
+                round(true_alerts / (true_alerts + false_alerts), 4)
+                if true_alerts + false_alerts else None
+            ),
+            "alerts_per_1000": round((true_alerts + false_alerts) * 1000, 4),
+            "false_alerts_per_true_alert": (
+                round(false_alerts / true_alerts, 4) if true_alerts else None
+            ),
+            "missed_attacks_per_1000": round((1 - tpr) * prevalence * 1000, 4),
+        })
+    return {
+        "observed_prevalence": (
+            round(positives / total, 4) if total else None
+        ),
+        "true_positive_rate": round(tpr, 4) if tpr is not None else None,
+        "false_positive_rate": round(fpr, 4) if fpr is not None else None,
+        "rows": rows,
+    }
+
+
 # Fixed word-count buckets, chosen before looking at any slice
 # results: tuning bucket edges on the test split would manufacture
 # a "worst slice" the same way tuning a threshold on test inflates

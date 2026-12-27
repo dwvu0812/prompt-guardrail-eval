@@ -39,6 +39,7 @@ from .metrics import (
     cost_per_1000,
     latency_summary,
     length_bucket_metrics,
+    prevalence_sensitivity,
     ranking_metrics,
     rule_attribution,
     sweep_thresholds,
@@ -246,6 +247,13 @@ def evaluate(
             "test_bootstrap_ci": bootstrap_ci(
                 test_scores, test_labels, threshold,
                 n_resamples=bootstrap_resamples, seed=seed,
+            ),
+            # Precision at deployment prevalence, from the test
+            # TPR/FPR: the corpus is roughly half attacks, production
+            # is not, and the same operating point that reads 0.95
+            # here can alert mostly on customers at 1% prevalence.
+            "test_prevalence_sensitivity": prevalence_sensitivity(
+                shipped_test
             ),
             # Threshold-free ranking quality on both splits: separates
             # "bad threshold" from "detector cannot rank attacks above

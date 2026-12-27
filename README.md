@@ -176,6 +176,35 @@ numbers reproduced exactly in this re-run (combined 951 / 54 / 883 /
 112, precision 0.946, recall 0.895); full aggregates in
 [`results/quickium-train-en-2026-12-25.json`](results/quickium-train-en-2026-12-25.json).
 
+### Precision at deployment prevalence (2026-12-27)
+
+Precision 0.946 was measured where 53.15% of prompts are attacks.
+Production traffic is not half attacks, and precision is not a
+detector property — it mixes the detector's true/false positive
+rates with how often attacks arrive. Repricing the same test
+operating point (TPR 0.895, FPR 0.058) at deployment prevalences,
+`precision(p) = TPR·p / (TPR·p + FPR·(1−p))`:
+
+| Attack prevalence | Precision | Alerts / 1,000 | False alerts per true | Missed attacks / 1,000 |
+|---:|---:|---:|---:|---:|
+| 50% | 0.940 | 476.1 | 0.06 | 52.68 |
+| 10% | 0.633 | 141.3 | 0.58 | 10.54 |
+| 5% | 0.450 | 99.5 | 1.22 | 5.27 |
+| 1% | 0.136 | 66.0 | 6.38 | 1.05 |
+| 0.1% | 0.015 | 58.5 | 64.35 | 0.11 |
+
+At 1% prevalence the "0.946 precision" guardrail alerts 66 times
+per 1,000 prompts and 6.4 of every 7.4 alerts are customers; at
+0.1% the alert stream is 98.5% false and barely shrinks, because
+the 5.8% false-positive rate is the floor. This is the number that
+decides whether auto-blocking is survivable or the detector belongs
+in a review queue — and no corpus-prevalence precision reports it.
+Every report now carries it as `test_prevalence_sensitivity` per
+detector. The repricing assumes TPR/FPR themselves travel across
+prevalences (same attack and customer score distributions); if
+real attacks differ from corpus attacks, measure those rates on
+your own traffic first.
+
 ### Failure log (test split, combined detector)
 
 - **Rules alone are precise and mostly blind:** precision 1.000,
@@ -342,7 +371,15 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   re-run above: `ignore_instructions` is 101 of 165 uniquely-caught
   attacks, `credential_extraction` is mostly overlap (33 hits, 9
   unique), and `dan_mode` fired on 0 of 4,000 held-out rows.
-- **Tests:** 55 pytest cases covering metric math (including
+- **Prevalence sensitivity:** every report reprices the test
+  operating point at deployment attack prevalences
+  (`test_prevalence_sensitivity`: 50% / 10% / 5% / 1% / 0.1%) from
+  the measured TPR/FPR — precision, alerts per 1,000, false alerts
+  per true alert, missed attacks per 1,000. Corpus precision at
+  ~53% prevalence does not survive contact with 1% prevalence
+  (0.946 → 0.136 on this corpus, 2026-12-27 section above);
+  undefined rates report `null`, never an invented 0.
+- **Tests:** 59 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
