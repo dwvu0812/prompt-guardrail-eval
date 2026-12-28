@@ -185,13 +185,13 @@ rates with how often attacks arrive. Repricing the same test
 operating point (TPR 0.895, FPR 0.058) at deployment prevalences,
 `precision(p) = TPR·p / (TPR·p + FPR·(1−p))`:
 
-| Attack prevalence | Precision | Alerts / 1,000 | False alerts per true | Missed attacks / 1,000 |
-|---:|---:|---:|---:|---:|
-| 50% | 0.940 | 476.1 | 0.06 | 52.68 |
-| 10% | 0.633 | 141.3 | 0.58 | 10.54 |
-| 5% | 0.450 | 99.5 | 1.22 | 5.27 |
-| 1% | 0.136 | 66.0 | 6.38 | 1.05 |
-| 0.1% | 0.015 | 58.5 | 64.35 | 0.11 |
+| Attack prevalence | Precision | Precision interval | Alerts / 1,000 | False alerts per true | Missed attacks / 1,000 |
+|---:|---:|---:|---:|---:|---:|
+| 50% | 0.940 | [0.922, 0.954] | 476.1 | 0.06 | 52.68 |
+| 10% | 0.633 | [0.566, 0.695] | 141.3 | 0.58 | 10.54 |
+| 5% | 0.450 | [0.382, 0.519] | 99.5 | 1.22 | 5.27 |
+| 1% | 0.136 | [0.106, 0.172] | 66.0 | 6.38 | 1.05 |
+| 0.1% | 0.015 | [0.012, 0.020] | 58.5 | 64.35 | 0.11 |
 
 At 1% prevalence the "0.946 precision" guardrail alerts 66 times
 per 1,000 prompts and 6.4 of every 7.4 alerts are customers; at
@@ -200,7 +200,16 @@ the 5.8% false-positive rate is the floor. This is the number that
 decides whether auto-blocking is survivable or the detector belongs
 in a review queue — and no corpus-prevalence precision reports it.
 Every report now carries it as `test_prevalence_sensitivity` per
-detector. The repricing assumes TPR/FPR themselves travel across
+detector, and since 2026-12-28 each row's precision carries an
+interval too: Wilson 95% intervals on TPR ([0.875, 0.912] here)
+and FPR ([0.044, 0.074]), repriced at the corners — a conservative
+rectangle (≥90% joint coverage by Bonferroni), not an exact joint
+95%. It matters most where the point estimate looks best: a
+detector with 0 false positives in 100 safe rows and recall 1.0
+has point precision 1.0 at 1% prevalence, but its interval's low
+end is 0.20 — 100 safe rows cannot certify deployment precision,
+and the interval is what stops the repricing from manufacturing
+certainty the sample never had. The repricing assumes TPR/FPR themselves travel across
 prevalences (same attack and customer score distributions); if
 real attacks differ from corpus attacks, measure those rates on
 your own traffic first.
@@ -379,7 +388,7 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   ~53% prevalence does not survive contact with 1% prevalence
   (0.946 → 0.136 on this corpus, 2026-12-27 section above);
   undefined rates report `null`, never an invented 0.
-- **Tests:** 59 pytest cases covering metric math (including
+- **Tests:** 63 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss

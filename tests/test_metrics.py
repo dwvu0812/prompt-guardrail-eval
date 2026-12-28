@@ -296,3 +296,57 @@ def test_prevalence_sensitivity_rejects_bad_inputs():
         pass
     else:
         raise AssertionError("expected ValueError for negative count")
+
+
+def test_prevalence_precision_ci_brackets_point_and_widens_off_corpus():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    out = prevalence_sensitivity(Confusion(tp=951, fp=54, tn=883, fn=112))
+    assert out["true_positive_rate_ci"][0] < out["true_positive_rate"]
+    assert out["true_positive_rate"] < out["true_positive_rate_ci"][1]
+    assert out["false_positive_rate_ci"][0] < out["false_positive_rate"]
+    assert out["false_positive_rate"] < out["false_positive_rate_ci"][1]
+    rows = {row["prevalence"]: row for row in out["rows"]}
+    for row in rows.values():
+        assert row["precision_ci_low"] <= row["precision"] <= row["precision_ci_high"]
+    # The shipped operating point at 1% attack prevalence.
+    assert rows[0.01]["precision"] == 0.1355
+    assert rows[0.01]["precision_ci_low"] == 0.1061
+    assert rows[0.01]["precision_ci_high"] == 0.1717
+
+
+def test_prevalence_precision_ci_zero_false_positives_is_not_certainty():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    # Perfect on the sample (0 FP in 100 safe rows, recall 1.0):
+    # the point precision is 1.0 at every prevalence, but Wilson
+    # keeps FPR's upper bound above zero, so at 1% prevalence the
+    # interval's low end collapses -- 100 safe rows cannot certify
+    # a deployment precision anywhere near 1.
+    out = prevalence_sensitivity(Confusion(tp=50, fp=0, tn=100, fn=0))
+    rows = {row["prevalence"]: row for row in out["rows"]}
+    assert rows[0.01]["precision"] == 1.0
+    assert rows[0.01]["precision_ci_low"] == 0.2023
+    assert rows[0.01]["precision_ci_high"] == 1.0
+
+
+def test_prevalence_precision_ci_shrinks_with_more_rows_same_rates():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    small = prevalence_sensitivity(Confusion(tp=90, fp=10, tn=90, fn=10))
+    large = prevalence_sensitivity(Confusion(tp=900, fp=100, tn=900, fn=100))
+    def width(out):
+        row = {r["prevalence"]: r for r in out["rows"]}[0.01]
+        return row["precision_ci_high"] - row["precision_ci_low"]
+    assert width(large) < width(small) / 2
+
+
+def test_prevalence_precision_ci_undefined_rates_are_null():
+    from guardrail_eval.metrics import Confusion, prevalence_sensitivity
+
+    out = prevalence_sensitivity(Confusion(tp=5, fp=0, tn=0, fn=5))
+    assert out["false_positive_rate_ci"] is None
+    assert out["true_positive_rate_ci"] is not None
+    for row in out["rows"]:
+        assert row["precision_ci_low"] is None
+        assert row["precision_ci_high"] is None

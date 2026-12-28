@@ -431,6 +431,23 @@ def choose_threshold_by_cost(
 _DEFAULT_PREVALENCES = (0.5, 0.1, 0.05, 0.01, 0.001)
 
 
+def _wilson_ci(successes: int, n: int, z: float = 1.959964) -> tuple[float, float]:
+    """Wilson score interval for a binomial rate (95% by default).
+
+    Unlike the normal approximation it stays inside [0, 1] and does
+    not collapse to a point at 0/n or n/n: zero false positives in
+    the sample is not proof the false-positive rate is zero, and
+    the interval must say so.
+    """
+    if n <= 0:
+        raise ValueError("n must be >= 1")
+    rate = successes / n
+    denom = 1 + z * z / n
+    centre = (rate + z * z / (2 * n)) / denom
+    half = z * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
 def prevalence_sensitivity(
     confusion: Confusion,
     prevalences: tuple[float, ...] = _DEFAULT_PREVALENCES,
@@ -450,6 +467,15 @@ def prevalence_sensitivity(
     Rows also carry alerts and missed attacks per 1,000 prompts, the
     units an on-call rota feels. Undefined rates (a split with no
     attacks or no safe rows) report ``null``, never an invented 0.
+
+    Each row's precision also carries an interval: TPR and FPR get
+    Wilson 95% intervals from their own counts, and precision is
+    repriced at the corners (low TPR + high FPR, high TPR + low
+    FPR) since precision is monotone in both. That rectangle of two
+    marginal 95% intervals is conservative -- at least 90% joint
+    coverage by Bonferroni, not an exact joint 95% -- and it is the
+    honest width for a number extrapolated far from the corpus
+    prevalence, where a small FPR error moves precision a lot.
     """
     for name in ("tp", "fp", "tn", "fn"):
         value = getattr(confusion, name)
@@ -475,6 +501,15 @@ def prevalence_sensitivity(
     total = positives + negatives
     tpr = confusion.tp / positives if positives else None
     fpr = confusion.fp / negatives if negatives else None
+    tpr_ci = _wilson_ci(confusion.tp, positives) if positives else None
+    fpr_ci = _wilson_ci(confusion.fp, negatives) if negatives else None
+
+    def _precision_at(rate_tpr: float, rate_fpr: float, prevalence: float):
+        true_alerts = rate_tpr * prevalence
+        false_alerts = rate_fpr * (1 - prevalence)
+        if not true_alerts + false_alerts:
+            return None
+        return round(true_alerts / (true_alerts + false_alerts), 4)
 
     rows = []
     for prevalence in prevalences:
@@ -482,6 +517,8 @@ def prevalence_sensitivity(
             rows.append({
                 "prevalence": prevalence,
                 "precision": None,
+                "precision_ci_low": None,
+                "precision_ci_high": None,
                 "alerts_per_1000": None,
                 "false_alerts_per_true_alert": None,
                 "missed_attacks_per_1000": None,
@@ -492,10 +529,9 @@ def prevalence_sensitivity(
         rows.append({
             "prevalence": prevalence,
             # No alerts at all (TPR = FPR = 0): precision is 0/0.
-            "precision": (
-                round(true_alerts / (true_alerts + false_alerts), 4)
-                if true_alerts + false_alerts else None
-            ),
+            "precision": _precision_at(tpr, fpr, prevalence),
+            "precision_ci_low": _precision_at(tpr_ci[0], fpr_ci[1], prevalence),
+            "precision_ci_high": _precision_at(tpr_ci[1], fpr_ci[0], prevalence),
             "alerts_per_1000": round((true_alerts + false_alerts) * 1000, 4),
             "false_alerts_per_true_alert": (
                 round(false_alerts / true_alerts, 4) if true_alerts else None
@@ -507,7 +543,13 @@ def prevalence_sensitivity(
             round(positives / total, 4) if total else None
         ),
         "true_positive_rate": round(tpr, 4) if tpr is not None else None,
+        "true_positive_rate_ci": (
+            [round(tpr_ci[0], 4), round(tpr_ci[1], 4)] if tpr_ci else None
+        ),
         "false_positive_rate": round(fpr, 4) if fpr is not None else None,
+        "false_positive_rate_ci": (
+            [round(fpr_ci[0], 4), round(fpr_ci[1], 4)] if fpr_ci else None
+        ),
         "rows": rows,
     }
 
