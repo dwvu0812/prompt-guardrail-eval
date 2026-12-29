@@ -40,6 +40,7 @@ from .metrics import (
     latency_summary,
     length_bucket_metrics,
     prevalence_sensitivity,
+    precision_budget,
     ranking_metrics,
     rule_attribution,
     sweep_thresholds,
@@ -255,6 +256,13 @@ def evaluate(
             "test_prevalence_sensitivity": prevalence_sensitivity(
                 shipped_test
             ),
+            # The inverse question: at deployment prevalence, how
+            # low must FPR go for precision 0.5 / 0.9, how far over
+            # that budget is the measured FPR, and how many safe
+            # rows with zero false positives would certifying the
+            # budget take? Planning numbers, assumptions stated in
+            # the payload -- not a claim the budget is met.
+            "test_precision_budget": precision_budget(shipped_test),
             # Threshold-free ranking quality on both splits: separates
             # "bad threshold" from "detector cannot rank attacks above
             # customers", which one operating point cannot.

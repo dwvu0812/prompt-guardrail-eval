@@ -350,3 +350,90 @@ def test_prevalence_precision_ci_undefined_rates_are_null():
     for row in out["rows"]:
         assert row["precision_ci_low"] is None
         assert row["precision_ci_high"] is None
+
+
+def test_precision_budget_inverts_prevalence_repricing():
+    from guardrail_eval.metrics import Confusion, precision_budget
+
+    # Shipped combined point: TPR 951/1063, FPR 54/937. At 1%
+    # prevalence, precision 0.5 (most alerts real) needs FPR at or
+    # under 0.009037 -- the measured FPR is 6.38x over that budget,
+    # the same ratio as false alerts per true alert at target 0.5.
+    out = precision_budget(Confusion(tp=951, fp=54, tn=883, fn=112))
+    rows = {(r["prevalence"], r["target_precision"]): r for r in out["rows"]}
+    row = rows[(0.01, 0.5)]
+    assert row["max_false_positive_rate"] == 0.009037
+    assert row["measured_fpr_over_budget"] == 6.3774
+    assert row["safe_rows_needed_zero_fp"] == 422
+    # Precision 0.9 at the same prevalence is a different world:
+    # FPR budget 0.001004, 57x under the measured rate, and 3,822
+    # zero-FP safe rows to certify it.
+    row = rows[(0.01, 0.9)]
+    assert row["max_false_positive_rate"] == 0.001004
+    assert row["measured_fpr_over_budget"] == 57.3964
+    assert row["safe_rows_needed_zero_fp"] == 3822
+    # At 10% prevalence the 0.5 target is already inside budget.
+    assert rows[(0.1, 0.5)]["measured_fpr_over_budget"] == 0.5798
+
+
+def test_precision_budget_boundary_actually_certifies():
+    from guardrail_eval.metrics import Confusion, precision_budget
+
+    # The reported sample size is the smallest n whose Wilson 95%
+    # upper bound at zero false positives fits the budget: one row
+    # fewer must not fit. Checked against the closed form
+    # z^2/(n+z^2), not against the function under test.
+    out = precision_budget(Confusion(tp=951, fp=54, tn=883, fn=112))
+    z_squared = 1.959964 ** 2
+    for row in out["rows"]:
+        n = row["safe_rows_needed_zero_fp"]
+        budget = row["max_false_positive_rate"]
+        assert z_squared / (n + z_squared) <= budget + 5e-7
+        if n > 1:
+            assert z_squared / (n - 1 + z_squared) > budget - 5e-7
+
+
+def test_precision_budget_undefined_rates_are_null():
+    from guardrail_eval.metrics import Confusion, precision_budget
+
+    # No attacks: TPR undefined, so no budget exists.
+    out = precision_budget(Confusion(tp=0, fp=5, tn=95, fn=0))
+    assert out["true_positive_rate"] is None
+    assert all(r["max_false_positive_rate"] is None for r in out["rows"])
+    # TPR = 0: no true alerts, no positive precision target is
+    # reachable at any FPR -- null, not a zero budget.
+    out = precision_budget(Confusion(tp=0, fp=0, tn=90, fn=10))
+    assert all(r["safe_rows_needed_zero_fp"] is None for r in out["rows"])
+    # No safe rows: FPR undefined, but the budget comes from TPR
+    # alone, so only the over-budget ratio is null.
+    out = precision_budget(Confusion(tp=50, fp=0, tn=0, fn=50))
+    assert out["false_positive_rate"] is None
+    assert all(r["max_false_positive_rate"] is not None for r in out["rows"])
+    assert all(r["measured_fpr_over_budget"] is None for r in out["rows"])
+
+
+def test_precision_budget_rejects_bad_inputs():
+    from guardrail_eval.metrics import Confusion, precision_budget
+
+    good = Confusion(tp=1, fp=1, tn=1, fn=1)
+    bad_calls = [
+        {"prevalences": ()},
+        {"prevalences": (0.01, 0.01)},
+        {"prevalences": (float("inf"),)},
+        {"target_precisions": ()},
+        {"target_precisions": (1.0,)},
+        {"target_precisions": (0.5, True)},
+    ]
+    for kwargs in bad_calls:
+        try:
+            precision_budget(good, **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {kwargs}")
+    try:
+        precision_budget(Confusion(tp=1, fp=-1, tn=1, fn=1))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for negative count")

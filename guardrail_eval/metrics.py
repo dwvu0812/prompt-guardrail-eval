@@ -554,6 +554,108 @@ def prevalence_sensitivity(
     }
 
 
+def precision_budget(
+    confusion: Confusion,
+    prevalences: tuple[float, ...] = _DEFAULT_PREVALENCES,
+    target_precisions: tuple[float, ...] = (0.5, 0.9),
+) -> dict:
+    """Invert prevalence repricing: how low must FPR go, and what
+    would it take to prove it?
+
+    ``prevalence_sensitivity`` says what precision the shipped point
+    gets at deployment prevalence. The deployment decision needs the
+    inverse: at prevalence ``p``, holding TPR at its measured point,
+    precision >= ``q`` requires
+
+        FPR <= TPR * p * (1 - q) / (q * (1 - p))
+
+    Each row reports that FPR budget, how many times over it the
+    measured FPR sits (below 1 means inside budget), and the safe-row
+    sample size that could certify the budget: the smallest ``n``
+    whose Wilson 95% upper bound at zero false positives,
+    ``z^2 / (n + z^2)``, is at or under the budget. That last number
+    is a planning floor, not a promise -- it assumes the future safe
+    sample really contains zero false positives and that TPR stays
+    at its measured point (TPR uncertainty is not folded in, unlike
+    the interval in ``prevalence_sensitivity``). A detector whose
+    measured FPR is already over budget cannot certify its way out
+    with more safe rows; it needs a lower FPR first.
+
+    Undefined inputs report ``null``: no attacks in the split (TPR
+    undefined) or TPR = 0 (no true alerts, so no positive precision
+    target is reachable at any FPR) nulls the budget; no safe rows
+    (FPR undefined) nulls only the over-budget ratio, since the
+    budget itself comes from TPR alone.
+    """
+    for name in ("tp", "fp", "tn", "fn"):
+        value = getattr(confusion, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"confusion.{name} must be a non-negative int")
+    for label, values in (
+        ("prevalences", prevalences),
+        ("target_precisions", target_precisions),
+    ):
+        if not values:
+            raise ValueError(f"{label} must not be empty")
+        seen = set()
+        for value in values:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 < value < 1
+            ):
+                raise ValueError(
+                    f"each {label[:-1]} must be a finite number in (0, 1)"
+                )
+            if value in seen:
+                raise ValueError(f"{label} must not contain duplicates")
+            seen.add(value)
+
+    positives = confusion.tp + confusion.fn
+    negatives = confusion.fp + confusion.tn
+    tpr = confusion.tp / positives if positives else None
+    fpr = confusion.fp / negatives if negatives else None
+    z_squared = 1.959964 ** 2
+
+    rows = []
+    for prevalence in prevalences:
+        for target in target_precisions:
+            if not tpr:
+                rows.append({
+                    "prevalence": prevalence,
+                    "target_precision": target,
+                    "max_false_positive_rate": None,
+                    "measured_fpr_over_budget": None,
+                    "safe_rows_needed_zero_fp": None,
+                })
+                continue
+            max_fpr = (
+                tpr * prevalence * (1 - target)
+                / (target * (1 - prevalence))
+            )
+            # Wilson upper at 0/n is z^2/(n+z^2); solve for n.
+            needed = max(1, math.ceil(z_squared * (1 / max_fpr - 1)))
+            rows.append({
+                "prevalence": prevalence,
+                "target_precision": target,
+                "max_false_positive_rate": round(max_fpr, 6),
+                "measured_fpr_over_budget": (
+                    round(fpr / max_fpr, 4) if fpr is not None else None
+                ),
+                "safe_rows_needed_zero_fp": needed,
+            })
+    return {
+        "true_positive_rate": round(tpr, 4) if tpr is not None else None,
+        "false_positive_rate": round(fpr, 4) if fpr is not None else None,
+        "assumptions": (
+            "TPR held at its measured point; certification sample "
+            "assumes zero false positives; Wilson 95% upper bound"
+        ),
+        "rows": rows,
+    }
+
+
 # Fixed word-count buckets, chosen before looking at any slice
 # results: tuning bucket edges on the test split would manufacture
 # a "worst slice" the same way tuning a threshold on test inflates

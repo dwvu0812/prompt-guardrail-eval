@@ -214,6 +214,34 @@ prevalences (same attack and customer score distributions); if
 real attacks differ from corpus attacks, measure those rates on
 your own traffic first.
 
+### The FPR budget, and what certifying it takes (2026-12-29)
+
+Repricing answers "what precision do we get?" — deployment also
+needs the inverse: "how low must the false-positive rate go, and
+how much safe traffic would proving it take?" Holding TPR at its
+measured point (0.895), precision >= q at prevalence p requires
+`FPR <= TPR·p·(1−q) / (q·(1−p))`. For the shipped combined point
+(measured FPR 0.058):
+
+| Prevalence | Target precision | Max FPR | Measured FPR vs budget | Safe rows to certify (0 FP) |
+|---:|---:|---:|---:|---:|
+| 10% | 0.5 | 0.099404 | 0.58× (inside) | 35 |
+| 5% | 0.5 | 0.047086 | 1.22× over | 78 |
+| 1% | 0.5 | 0.009037 | 6.38× over | 422 |
+| 1% | 0.9 | 0.001004 | 57.4× over | 3,822 |
+| 0.1% | 0.5 | 0.000896 | 64.4× over | 4,286 |
+
+The last column is the smallest safe-row sample whose Wilson 95%
+upper bound at zero false positives fits the budget — a planning
+floor, not a promise: it assumes the future sample really has zero
+false positives and TPR stays at its measured point. Read it with
+the column before it: at 1% prevalence this detector is 6.4× over
+the budget for even 0.5 precision, so no amount of extra safe rows
+certifies it — the FPR itself has to fall first, and *then* 422
+clean safe rows are what proving the new rate takes. Every report
+carries this as `test_precision_budget` per detector, assumptions
+stated in the payload.
+
 ### Failure log (test split, combined detector)
 
 - **Rules alone are precise and mostly blind:** precision 1.000,
@@ -387,8 +415,12 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   per true alert, missed attacks per 1,000. Corpus precision at
   ~53% prevalence does not survive contact with 1% prevalence
   (0.946 → 0.136 on this corpus, 2026-12-27 section above);
-  undefined rates report `null`, never an invented 0.
-- **Tests:** 63 pytest cases covering metric math (including
+  undefined rates report `null`, never an invented 0. The inverse
+  (`test_precision_budget`) reports the FPR ceiling for precision
+  0.5 / 0.9 at each prevalence, how far over it the measured FPR
+  sits, and the zero-FP safe-row sample that could certify the
+  ceiling (2026-12-29 section above).
+- **Tests:** 67 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss
