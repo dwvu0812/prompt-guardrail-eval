@@ -44,6 +44,7 @@ from .metrics import (
     ranking_metrics,
     rule_attribution,
     sweep_thresholds,
+    threshold_margin,
 )
 
 
@@ -263,6 +264,14 @@ def evaluate(
             # budget take? Planning numbers, assumptions stated in
             # the payload -- not a claim the budget is met.
             "test_precision_budget": precision_budget(shipped_test),
+            # Fragility of the operating point itself: share of
+            # test rows within +/-delta of the threshold and the
+            # precision/recall a delta shift would have produced.
+            # Bootstrap prices sampling noise; this prices how
+            # many decisions a small score drift flips at once.
+            "test_threshold_margin": threshold_margin(
+                test_scores, test_labels, threshold
+            ),
             # Threshold-free ranking quality on both splits: separates
             # "bad threshold" from "detector cannot rank attacks above
             # customers", which one operating point cannot.

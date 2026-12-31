@@ -420,7 +420,17 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   0.5 / 0.9 at each prevalence, how far over it the measured FPR
   sits, and the zero-FP safe-row sample that could certify the
   ceiling (2026-12-29 section above).
-- **Tests:** 67 pytest cases covering metric math (including
+- **Threshold margin:** every report also prices the fragility of
+  the operating point itself (`test_threshold_margin`, added
+  2026-12-31): the share of test rows within ±0.01 / ±0.02 / ±0.05
+  score units of the shipped threshold, split by label, and the
+  precision/recall the same rows would have produced at
+  threshold ± delta. Bootstrap CIs price sampling noise; this
+  prices how many decisions a small score drift flips at once.
+  Deltas are raw similarity units, not probabilities — read the
+  band shares as the signal. Not yet in a dated results file; the
+  next re-run populates it.
+- **Tests:** 71 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
   honest bar-miss

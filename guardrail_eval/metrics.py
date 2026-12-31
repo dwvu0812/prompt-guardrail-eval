@@ -982,3 +982,88 @@ def rule_attribution(
         },
         "rules": rules,
     }
+
+
+def threshold_margin(
+    scores: list[float],
+    labels: list[int],
+    threshold: float,
+    *,
+    deltas: tuple[float, ...] = (0.01, 0.02, 0.05),
+) -> dict:
+    """How fragile is the shipped operating point?
+
+    Bootstrap CIs price sampling noise; they say nothing about score
+    drift. If a large share of rows sit within a hair of the
+    threshold, a small distribution shift (new phrasing, a model
+    update, a tokenizer change) flips many decisions at once and
+    the measured precision/recall evaporate. This reports, per
+    delta in score units: how many rows lie within +/-delta of the
+    threshold (split by label -- near-threshold attacks and
+    near-threshold customers flip in opposite directions), and the
+    precision/recall the same rows would have produced had the
+    threshold sat delta lower or higher. Deltas are score units,
+    not probabilities: these scores are similarities, so read the
+    band shares, not the delta, as the fragility signal.
+    """
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels must have the same length")
+    if not deltas:
+        raise ValueError("deltas must not be empty")
+    for delta in deltas:
+        if isinstance(delta, bool) or not isinstance(delta, (int, float)):
+            raise ValueError("deltas must be numbers")
+        if not math.isfinite(delta) or delta < 0:
+            raise ValueError("deltas must be finite and >= 0")
+    if len(set(deltas)) != len(deltas):
+        raise ValueError("deltas must be unique")
+
+    base = confusion_at(scores, labels, threshold)
+    n = len(scores)
+    bands = []
+    for delta in deltas:
+        near_attack = near_safe = 0
+        for score, label in zip(scores, labels):
+            if abs(score - threshold) <= delta:
+                if label == 1:
+                    near_attack += 1
+                else:
+                    near_safe += 1
+        near = near_attack + near_safe
+        shifted = {}
+        for name, shifted_threshold in (
+            ("threshold_minus_delta", threshold - delta),
+            ("threshold_plus_delta", threshold + delta),
+        ):
+            confusion = confusion_at(scores, labels, shifted_threshold)
+            shifted[name] = {
+                "threshold": round(shifted_threshold, 6),
+                **confusion.to_dict(),
+                "precision_delta_vs_base": round(
+                    confusion.precision - base.precision, 4
+                ),
+                "recall_delta_vs_base": round(
+                    confusion.recall - base.recall, 4
+                ),
+            }
+        bands.append({
+            "delta": delta,
+            "near_threshold": near,
+            "near_threshold_share": round(near / n, 4) if n else None,
+            "near_threshold_attack": near_attack,
+            "near_threshold_safe": near_safe,
+            **shifted,
+        })
+    return {
+        "threshold": threshold,
+        "n": n,
+        "base": base.to_dict(),
+        "bands": bands,
+        "assumptions": (
+            "Deltas are in raw score units (similarities, not "
+            "probabilities). Shifted rows reprice the same test "
+            "scores at threshold +/- delta; they measure decision "
+            "fragility near the operating point, not performance "
+            "under real distribution drift."
+        ),
+    }

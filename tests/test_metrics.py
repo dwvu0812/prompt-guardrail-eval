@@ -437,3 +437,69 @@ def test_precision_budget_rejects_bad_inputs():
         pass
     else:
         raise AssertionError("expected ValueError for negative count")
+
+
+
+def test_threshold_margin_hand_checked():
+    from guardrail_eval.metrics import threshold_margin
+
+    out = threshold_margin(
+        [0.9, 0.52, 0.48, 0.1], [1, 1, 0, 0], 0.5, deltas=(0.05,)
+    )
+    assert out["base"]["precision"] == 1.0
+    assert out["base"]["recall"] == 1.0
+    (band,) = out["bands"]
+    # Only the 0.52 attack and the 0.48 safe row sit within +/-0.05.
+    assert band["near_threshold"] == 2
+    assert band["near_threshold_share"] == 0.5
+    assert band["near_threshold_attack"] == 1
+    assert band["near_threshold_safe"] == 1
+    # Threshold 0.45 lets the safe 0.48 row in: precision 2/3.
+    minus = band["threshold_minus_delta"]
+    assert minus["fp"] == 1
+    assert minus["precision"] == 0.6667
+    assert minus["precision_delta_vs_base"] == -0.3333
+    assert minus["recall_delta_vs_base"] == 0.0
+    # Threshold 0.55 drops the 0.52 attack: recall halves.
+    plus = band["threshold_plus_delta"]
+    assert plus["fn"] == 1
+    assert plus["recall"] == 0.5
+    assert plus["recall_delta_vs_base"] == -0.5
+
+
+def test_threshold_margin_zero_delta_only_exact_hits():
+    from guardrail_eval.metrics import threshold_margin
+
+    out = threshold_margin([0.5, 0.49], [1, 0], 0.5, deltas=(0.0,))
+    (band,) = out["bands"]
+    assert band["near_threshold"] == 1
+    assert band["threshold_minus_delta"]["precision_delta_vs_base"] == 0.0
+    assert band["threshold_plus_delta"]["recall_delta_vs_base"] == 0.0
+
+
+def test_threshold_margin_empty_scores_share_is_null():
+    from guardrail_eval.metrics import threshold_margin
+
+    out = threshold_margin([], [], 0.5)
+    assert out["n"] == 0
+    assert all(b["near_threshold_share"] is None for b in out["bands"])
+
+
+def test_threshold_margin_rejects_bad_inputs():
+    from guardrail_eval.metrics import threshold_margin
+
+    bad_calls = [
+        ([0.5], [1, 0], 0.5, {}),
+        ([0.5], [1], 0.5, {"deltas": ()}),
+        ([0.5], [1], 0.5, {"deltas": (-0.01,)}),
+        ([0.5], [1], 0.5, {"deltas": (0.01, 0.01)}),
+        ([0.5], [1], 0.5, {"deltas": (float("inf"),)}),
+        ([0.5], [1], 0.5, {"deltas": (True,)}),
+    ]
+    for scores, labels, threshold, kwargs in bad_calls:
+        try:
+            threshold_margin(scores, labels, threshold, **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {kwargs}")
