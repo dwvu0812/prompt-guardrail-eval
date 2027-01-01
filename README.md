@@ -20,7 +20,7 @@ here is a local TF-IDF centroid, CPU-only, no API key — and fixes the
 protocol: the threshold is tuned on a validation split and reported
 on a test split that neither fitting nor tuning touched.
 
-## Measured results (2026-12-16, re-runs 2026-12-18, 2026-12-19, 2026-12-24 and 2026-12-25)
+## Measured results (2026-12-16, re-runs 2026-12-18, 2026-12-19, 2026-12-24, 2026-12-25 and 2027-01-01)
 
 Dataset: [quickium/prompt-security-v0](https://huggingface.co/datasets/quickium/prompt-security-v0)
 `train` split only (the commercial-clean split; `train_nc` is CC BY-NC
@@ -35,9 +35,12 @@ the 2026-12-18 re-run with ranking, bootstrap-CI and cost fields,
 [`results/quickium-train-en-2026-12-18.json`](results/quickium-train-en-2026-12-18.json),
 the 2026-12-19 re-run adding measured near-duplicate leakage,
 [`results/quickium-train-en-2026-12-19.json`](results/quickium-train-en-2026-12-19.json),
-and the 2026-12-24 re-run adding per-length slices and the
+the 2026-12-24 re-run adding per-length slices and the
 two-threshold review band,
-[`results/quickium-train-en-2026-12-24.json`](results/quickium-train-en-2026-12-24.json)
+[`results/quickium-train-en-2026-12-24.json`](results/quickium-train-en-2026-12-24.json),
+and the 2027-01-01 re-run adding prevalence sensitivity, the
+precision budget and threshold-margin fragility bands,
+[`results/quickium-train-en-2027-01-01.json`](results/quickium-train-en-2027-01-01.json)
 (no raw dataset rows are redistributed — see Licensing). Every re-run
 reproduced every test confusion count in the table below exactly —
 the protocol is deterministic given the seed; only the latency column
@@ -242,6 +245,29 @@ clean safe rows are what proving the new rate takes. Every report
 carries this as `test_precision_budget` per detector, assumptions
 stated in the payload.
 
+### Threshold-margin fragility (2027-01-01 re-run)
+
+The shipped combined threshold is 0.0147 in raw centroid-similarity
+units — a small number, so a small absolute drift is a large relative
+one. On the test split, 186 of 2,000 rows (9.3%; 99 attacks, 87 safe)
+score within ±0.01 of it, and 412 (20.6%) within ±0.02.
+Repricing the same scores at threshold − 0.01 gives precision
+0.902 / recall 0.934 (993 / 108 / 829 / 70); at threshold + 0.01,
+0.977 / 0.841 (894 / 21 / 916 / 169). A ±0.01 score drift — new
+phrasing, a refit centroid, a tokenizer change — moves precision by
+about 4 points one way and recall by about 5 the other, which is
+larger than the gap to either bar. That is the operating point's
+fragility, and it is invisible in the headline 0.946 / 0.895: the
+scores are concentrated near zero, so the threshold sits in the
+densest part of the distribution, not in a valley. The rules-only
+band is degenerate by construction (binary scores at exactly 1.0, so
+any +delta blocks nothing) and says nothing about drift. Deltas are
+raw similarity units, not probabilities; shifted rows measure
+decision fragility near the operating point, not performance under
+real distribution drift. Headline counts reproduced exactly in this
+re-run (combined 951 / 54 / 883 / 112); full aggregates in
+[`results/quickium-train-en-2027-01-01.json`](results/quickium-train-en-2027-01-01.json).
+
 ### Failure log (test split, combined detector)
 
 - **Rules alone are precise and mostly blind:** precision 1.000,
@@ -308,7 +334,7 @@ python -c "from huggingface_hub import hf_hub_download; \
   repo_type='dataset', local_dir='.')"
 python -m guardrail_eval.cli --input train.parquet \
     --fp-cost 1 --fn-cost 5 --bootstrap-resamples 10000 \
-    --out results/quickium-train-en-2026-12-25.json
+    --out results/quickium-train-en-2027-01-01.json
 ```
 
 ## How it works
@@ -428,8 +454,10 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   threshold ± delta. Bootstrap CIs price sampling noise; this
   prices how many decisions a small score drift flips at once.
   Deltas are raw similarity units, not probabilities — read the
-  band shares as the signal. Not yet in a dated results file; the
-  next re-run populates it.
+  band shares as the signal. Measured on this corpus in the
+  2027-01-01 re-run above: 9.3% of test rows sit within ±0.01 of
+  the shipped 0.0147 threshold, and a ±0.01 shift moves precision
+  and recall by roughly 4–5 points.
 - **Tests:** 71 pytest cases covering metric math (including
   hand-checked AUC/AP tie cases, bootstrap determinism/width, and
   cost-threshold shifts under asymmetric FP/FN pricing),
