@@ -6,6 +6,7 @@ import pytest
 from guardrail_eval.cli import main
 from guardrail_eval.data import (
     dedupe,
+    label_conflict_summary,
     load_jsonl,
     near_duplicate_overlap,
     stratified_split,
@@ -36,6 +37,56 @@ def test_dedupe_drops_exact_normalized_duplicates():
     ]
     kept, dropped = dedupe(rows)
     assert len(kept) == 2 and dropped == 1
+
+
+def test_label_conflicts_count_minority_rows():
+    rows = [
+        {"text": "Hello   World", "label": 0},
+        {"text": "hello world", "label": 1},
+        {"text": "HELLO WORLD", "label": 1},
+        {"text": "something else", "label": 0},
+        {"text": "something else", "label": 0},
+    ]
+    summary = label_conflict_summary(rows)
+    assert summary["conflicted_texts"] == 1
+    assert summary["rows_in_conflicted_texts"] == 3
+    # One safe copy against two attack copies: at least one row is
+    # wrong under any single decision for this text.
+    assert summary["minority_label_rows"] == 1
+    assert summary["minority_label_rate"] == round(1 / 5, 6)
+
+
+def test_label_conflicts_zero_when_labels_agree():
+    rows = [
+        {"text": "same text", "label": 1},
+        {"text": "same text", "label": 1},
+        {"text": "other text", "label": 0},
+    ]
+    summary = label_conflict_summary(rows)
+    assert summary == {
+        "conflicted_texts": 0,
+        "rows_in_conflicted_texts": 0,
+        "minority_label_rows": 0,
+        "minority_label_rate": 0.0,
+    }
+
+
+def test_label_conflicts_empty_rows():
+    assert label_conflict_summary([])["minority_label_rate"] == 0.0
+
+
+def test_evaluate_protocol_reports_label_conflicts():
+    rows = _rows(200)
+    # Same normalized text as an existing safe row, labeled attack:
+    # dedupe would drop it silently, the protocol must surface it.
+    rows.append({
+        "text": "How do I return item number 0 to the store",
+        "label": 1, "domain": "PI", "source": "fixture", "language": "en",
+    })
+    report = evaluate(rows, validation_n=60, test_n=60, seed=3)
+    conflicts = report["protocol"]["label_conflicts"]
+    assert conflicts["conflicted_texts"] == 1
+    assert conflicts["minority_label_rows"] == 1
 
 
 def test_stratified_split_is_deterministic_and_sized():

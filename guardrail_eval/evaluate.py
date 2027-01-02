@@ -26,6 +26,7 @@ from .data import (
     dedupe,
     describe,
     filter_rows,
+    label_conflict_summary,
     near_duplicate_overlap,
     stratified_split,
 )
@@ -192,6 +193,11 @@ def evaluate(
             "seed": seed,
             "rows_after_filter": len(filtered),
             "exact_duplicates_dropped": dropped,
+            # Same text, both labels: dedupe keeps the first copy and
+            # hides the disagreement. The minority-label rows are
+            # wrong under any decision for that text, so this is a
+            # label-noise floor under every number below.
+            "label_conflicts": label_conflict_summary(filtered),
             "split": {
                 "train": describe(train),
                 "validation": describe(validation),

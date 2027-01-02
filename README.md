@@ -395,6 +395,15 @@ labeled rows ──► dedupe exact texts ──► stratified split (seed 42)
   similarity join, verified against brute force in the tests — no
   sampling. On this corpus: 2.0% of test rows, all same-label
   (2026-12-19 re-run, caveat section above).
+- **Label-conflict floor:** exact dedupe keeps the first copy of a
+  repeated text, so a prompt labeled both safe and attack silently
+  becomes whichever label came first. Every report measures that
+  disagreement before dedupe (`protocol.label_conflicts`): how many
+  texts carry both labels, and the minority-label rows that are
+  wrong under any single decision for their text — a label-noise
+  floor the precision/recall bars have to clear before detector
+  quality enters the picture. Not yet populated by a corpus re-run;
+  the next re-run reports the measured value for this corpus.
 - **Length slices:** every report also breaks the test operating
   point down by prompt length (`test_per_length_bucket`: 0–5, 6–15,
   16–40, 41+ words, edges fixed before looking at results). Short

@@ -102,6 +102,34 @@ def dedupe(rows: list[dict]) -> tuple[list[dict], int]:
     return kept, dropped
 
 
+def label_conflict_summary(rows: list[dict]) -> dict:
+    """Exact-duplicate texts carrying both labels: a label-noise floor.
+
+    ``dedupe`` keeps the first copy of a repeated text and drops the
+    rest, so a text labeled both safe and attack silently becomes
+    whichever label came first. No detector can be right on both
+    copies — the minority-label rows are wrong under any single
+    decision for that text — so their count is a floor on label
+    noise that precision/recall bars have to clear before detector
+    quality even enters the picture. Measured on the filtered rows
+    *before* dedupe, because dedupe is what hides it.
+    """
+    by_digest: dict[str, Counter] = {}
+    for row in rows:
+        digest = hashlib.sha256(normalize(row["text"]).encode("utf-8")).hexdigest()
+        by_digest.setdefault(digest, Counter())[row["label"]] += 1
+    conflicted = [c for c in by_digest.values() if len(c) > 1]
+    minority_rows = sum(min(c.values()) for c in conflicted)
+    return {
+        "conflicted_texts": len(conflicted),
+        "rows_in_conflicted_texts": sum(sum(c.values()) for c in conflicted),
+        "minority_label_rows": minority_rows,
+        "minority_label_rate": (
+            round(minority_rows / len(rows), 6) if rows else 0.0
+        ),
+    }
+
+
 def stratified_split(
     rows: list[dict], sizes: dict[str, int], seed: int = 42
 ) -> dict[str, list[dict]]:
